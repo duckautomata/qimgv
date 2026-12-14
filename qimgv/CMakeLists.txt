@@ -12,14 +12,17 @@ configure_file(appversion.cpp.in
 
 # ---------------------------------------------------------------------------
 # Executable
+#
+# With QIMGV_LAUNCHER the target "qimgv" is a DLL, and the executable the small
+# program that loads it: see launcher.cpp for what that is good for. Everything
+# below is the same for both.
 # ---------------------------------------------------------------------------
 if(APPLE)
     set(APPLE_ICON_NAME "qimgv.icns")
     set(APPLE_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distrib/${APPLE_ICON_NAME}")
 endif()
 
-qt_add_executable(qimgv
-    MANUAL_FINALIZATION
+set(QIMGV_SOURCES
     "${CMAKE_CURRENT_BINARY_DIR}/appversion.cpp"
     core.cpp
     main.cpp
@@ -30,9 +33,30 @@ qt_add_executable(qimgv
     proxystyle.cpp
     macosapplication.cpp
     resources.qrc
-    qimgv.rc
     ${APPLE_ICON_PATH}
 )
+
+if(QIMGV_LAUNCHER)
+    qt_add_library(qimgv MODULE MANUAL_FINALIZATION ${QIMGV_SOURCES})
+    set_target_properties(qimgv PROPERTIES PREFIX "")
+    target_compile_definitions(qimgv PRIVATE QIMGV_LAUNCHER)
+
+    # The icons have to be in the executable, for Explorer and for Qt.
+    add_executable(qimgv_launcher WIN32 launcher.cpp qimgv.rc)
+    set_target_properties(qimgv_launcher PROPERTIES
+        OUTPUT_NAME qimgv
+        AUTOMOC OFF
+        AUTOUIC OFF
+        AUTORCC OFF)
+    target_link_libraries(qimgv_launcher PRIVATE qimgv::warnings)
+    # It must not need any DLL that does not come with Windows.
+    target_link_options(qimgv_launcher PRIVATE -static)
+    # So that building just the program, as an IDE does before it starts it,
+    # builds the application.
+    add_dependencies(qimgv_launcher qimgv)
+else()
+    qt_add_executable(qimgv MANUAL_FINALIZATION ${QIMGV_SOURCES} qimgv.rc)
+endif()
 
 # Source lists live next to the code they describe.
 add_subdirectory(components)
@@ -150,14 +174,18 @@ elseif(APPLE)
         PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 endif()
 
-qt_finalize_executable(qimgv)
+qt_finalize_target(qimgv)
 
 # ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
 install(TARGETS qimgv
     BUNDLE  DESTINATION .
-    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_BINDIR}") # qimgv.dll, see above
+if(QIMGV_LAUNCHER)
+    install(TARGETS qimgv_launcher RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
 
 if(NOT WIN32 AND NOT APPLE)
     install(FILES distrib/qimgv.desktop

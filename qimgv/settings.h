@@ -61,10 +61,23 @@ class Settings : public QObject {
 public:
     static Settings *getInstance();
     ~Settings();
+    // Loads every image plugin, see supportedImageFormats().
     QStringList supportedMimeTypes();
+    // Every extension qimgv opens: supportedImageFormats(), and supportedMediaFormats().
     QList<QByteArray> supportedFormats();
+    // Whether qimgv opens files with this extension, given in lower case. The same answer as looking it up in
+    // supportedFormats(), except for a few names Qt reads but does not list ("dib", and "ppmraw" and the like),
+    // and without loading every image plugin for it.
+    bool isSupportedFormat(QByteArray const &format);
+    // Video and audio, as far as their playback is on.
+    QList<QByteArray> supportedMediaFormats();
+    // Every image format Qt reads here, plus "jfif" and without "pdf". The first call loads all the image plugins
+    // to find out, which after a reboot can take a second or more, and whoever reads an image meanwhile, on any
+    // thread, may have to wait as well: keep it out of startup. Safe on any thread.
+    static QList<QByteArray> const &supportedImageFormats();
+    // Whether Qt reads this image format. Loads only the plugin that claims it, if any. Safe on any thread.
+    static bool isReadableImageFormat(QByteArray const &format);
     QString supportedFormatsFilter();
-    QString supportedFormatsRegex();
     int panelPreviewsSize();
     void setPanelPreviewsSize(int size);
     bool usePreloader();

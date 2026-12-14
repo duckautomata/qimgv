@@ -90,7 +90,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), ui(new Ui::Se
     ui->scalingQualityComboBox->addItem("Bicubic+sharpen (OpenCV)");
 #endif
 
-    if(!settings->supportedFormats().contains("jxl"))
+    if(!settings->isSupportedFormat("jxl"))
         ui->animatedJxlCheckBox->hide();
 
     setupSidebar();

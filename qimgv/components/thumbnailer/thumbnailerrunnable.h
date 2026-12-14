@@ -3,6 +3,7 @@
 #include <QRunnable>
 #include <QProcess>
 #include <QThread>
+#include <QUuid>
 #include <QCryptographicHash>
 #include <ctime>
 #include "components/audiometa/audiometadata.h"

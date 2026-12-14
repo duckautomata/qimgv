@@ -47,6 +47,7 @@ public:
     ~DirectoryManager() override;
 
     // Lists the directory on this thread and returns with the entries in place.
+    // Does not watch it afterwards.
     //
     // For the throwaway managers used to answer "what is the next folder along"
     // -- the caller builds one, asks one question and drops it, so waiting is
@@ -66,6 +67,9 @@ public:
     bool isEmpty() const;
     bool isScanning() const;
     bool containsFile(QString filePath) const;
+    // What is on the list with this name in another case, if it is the same. Where files are found by any case, as on
+    // Windows or by Linux on a memory card, the old name still seems to be there once there is a new one.
+    QString inOtherCase(const QString &path, bool dir = false) const;
     QString fileNameAt(int index) const;
     QString prevOfFile(QString filePath) const;
     QString nextOfFile(QString filePath) const;
@@ -105,7 +109,7 @@ public:
     QStringList fileList() const;
 
 private:
-    QRegularExpression regex;
+    FormatFilter formatFilter;
     QCollator collator;
     std::vector<FSEntry> fileEntryVec, dirEntryVec;
 
@@ -132,17 +136,19 @@ private:
 
     bool path_entry_compare(const FSEntry &e1, const FSEntry &e2) const;
     bool path_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const;
-    bool name_entry_compare(const FSEntry &e1, const FSEntry &e2) const;
-    bool name_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const;
     bool date_entry_compare(const FSEntry &e1, const FSEntry &e2) const;
     bool date_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const;
     CompareFunction compareFunction();
+    CompareFunction dirCompareFunction();
     bool size_entry_compare(const FSEntry &e1, const FSEntry &e2) const;
     bool size_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const;
     void startFileWatcher(QString directoryPath);
     void stopFileWatcher();
+    void refreshEntry(const QString &reportedPath);
+    bool wasListedElsewhere(const QString &path) const;
 
     void startScan(QString const &directoryPath, bool recursive);
+    void applyScan(DirectoryScanResult &result);
 
     // A scan runs on a worker, so its result can arrive after the user has
     // already moved on. Every request carries a generation; a result whose
@@ -170,7 +176,8 @@ signals:
     void fileRemoved(QString filePath, int);
     void fileModified(QString filePath);
     void fileAdded(QString filePath);
-    void fileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo);
+    // over: there was another file called toPath on the list, whose entry stands for this one now
+    void fileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo, bool over);
 
     void dirRemoved(QString dirPath, int);
     void dirAdded(QString dirPath);

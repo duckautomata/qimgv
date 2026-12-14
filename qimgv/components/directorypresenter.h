@@ -24,7 +24,7 @@ public:
     void selectAndFocus(QString path);
 
     void onFileRemoved(QString filePath, int index);
-    void onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo);
+    void onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo, bool over);
     void onFileAdded(QString filePath);
     void onFileModified(QString filePath);
 

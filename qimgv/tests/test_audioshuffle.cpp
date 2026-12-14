@@ -72,6 +72,7 @@ private slots:
     void consecutiveRounds();
     void prevRetracesInReverse();
     void nextAfterPrevReplaysHistory();
+    void prevWithoutAnEnd();
     void manualJumpBranches();
     void removedTracksAreSkippedInHistory();
     void removedTracksAreNeverPicked();
@@ -169,6 +170,30 @@ void Test_AudioShuffle::nextAfterPrevReplaysHistory() {
     QString const fresh = shuffle.next(pool, played.constLast());
     QVERIFY(pool.contains(fresh));
     QVERIFY(!played.contains(fresh));
+}
+
+// With `endless` the way back goes on before the start, by the same rules as the way on, and next() leads back the same
+// way.
+void Test_AudioShuffle::prevWithoutAnEnd() {
+    QStringList const pool = makePool(10);
+    AudioShuffle shuffle(kSeed);
+    QStringList back = {walk(shuffle, pool, pool[3], 2).constLast()};
+    while(back.size() < 25)
+        back.append(shuffle.prev(pool, back.constLast(), true));
+    QCOMPARE(back[2], pool[3]);
+    QCOMPARE(toSet(back.first(10)), toSet(pool));
+    QCOMPARE(toSet(back.mid(9, 10)), toSet(pool));
+    for(qsizetype i = back.size() - 1; i > 0; i--)
+        QCOMPARE(shuffle.next(pool, back[i]), back[i - 1]);
+
+    // No further than the history goes
+    back = {pool[0]};
+    while(back.size() < AudioShuffle::kMaxHistory + 100)
+        back.append(shuffle.prev(pool, back.constLast(), true));
+    for(qsizetype i = back.size() - 1; i > 100; i--)
+        QCOMPARE(shuffle.next(pool, back[i]), back[i - 1]);
+
+    QCOMPARE(shuffle.prev({pool[0]}, pool[0], true), QString()); // there is no other
 }
 
 void Test_AudioShuffle::manualJumpBranches() {

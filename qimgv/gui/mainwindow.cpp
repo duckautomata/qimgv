@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "gui/nativewindow.h"
 #include <QPointer>
 
 // TODO: nuke this and rewrite
@@ -65,7 +66,7 @@ void MW::setupUi() {
     sidePanel = new SidePanel(this);
     layout.addWidget(sidePanel);
     imageInfoOverlay = new ImageInfoOverlayProxy(viewerWidget.get());
-    floatingMessage = new FloatingMessageProxy(viewerWidget.get()); // todo: use additional one for folderview?
+    floatingMessage = new FloatingMessageProxy(viewerWidget.get());
     connect(viewerWidget.get(), &ViewerWidget::scalingRequested, this, &MW::scalingRequested);
     connect(viewerWidget.get(), &ViewerWidget::draggedOut, this, qOverload<>(&MW::draggedOut));
     connect(viewerWidget.get(), &ViewerWidget::playbackFinished, this, &MW::playbackFinished);
@@ -176,6 +177,8 @@ void MW::enableFolderView() {
 }
 
 void MW::enableDocumentView() {
+    if(folderViewMessage)
+        folderViewMessage->hide(); // it would cover the messages of the viewer
     centralWidget->showDocumentView();
     onInfoUpdated();
 }
@@ -240,10 +243,15 @@ void MW::closeImage() {
 
 // todo: fix flicker somehow
 // ideally it should change img & resize in one go
-void MW::preShowResize(QSize sz) {
+// False if something newer has come up in the meantime: it processes events.
+bool MW::preShowResize(QSize sz) {
+    // The file is not to be seen there, and the window is in use for something else.
+    if(currentViewMode() == MODE_FOLDERVIEW)
+        return true;
+    int const current = viewerWidget->showCount();
     auto screens = qApp->screens();
     if(this->windowState() != Qt::WindowNoState || !screens.count() || screens.count() <= currentDisplay)
-        return;
+        return true;
     int decorationSize = frameGeometry().height() - height();
     float maxSzMulti = settings->autoResizeLimit() / 100.f;
     QRect availableGeom = screens.at(currentDisplay)->availableGeometry();
@@ -263,34 +271,39 @@ void MW::preShowResize(QSize sz) {
         setGeometry(newGeom);
     else // setGeometry wont work on hidden windows, so we just save for it to be restored later
         settings->setWindowGeometry(newGeom);
-    qApp->processEvents(); // not needed anymore with patched qt?
+    // Without input, for the same reason as in ImageViewerV2::showEvent().
+    qApp->processEvents(QEventLoop::ExcludeUserInputEvents); // not needed anymore with patched qt?
+    return current == viewerWidget->showCount();
 }
 
 void MW::showImage(std::unique_ptr<QPixmap> pixmap) {
-    if(settings->autoResizeWindow())
-        preShowResize(pixmap->size());
+    if(settings->autoResizeWindow() && !preShowResize(pixmap->size()))
+        return;
     viewerWidget->showImage(std::move(pixmap));
     updateCropPanelData();
 }
 
 void MW::showAnimation(std::shared_ptr<QMovie> movie) {
-    if(settings->autoResizeWindow())
-        preShowResize(movie->frameRect().size());
+    if(settings->autoResizeWindow() && !preShowResize(movie->frameRect().size()))
+        return;
     viewerWidget->showAnimation(movie);
     updateCropPanelData();
 }
 
 void MW::showVideo(QString file) {
-    if(settings->autoResizeWindow())
-        preShowResize(QSize()); // tmp. find a way to get this though mpv BEFORE playback
+    // tmp. find a way to get the size though mpv BEFORE playback
+    if(settings->autoResizeWindow() && !preShowResize(QSize()))
+        return;
     viewerWidget->showVideo(file);
+    // Under the folder view it would play unseen, for example when another program has given it another name. It starts
+    // as soon as it can be seen, see CentralWidget::showDocumentView().
+    if(currentViewMode() == MODE_FOLDERVIEW)
+        viewerWidget->stopPlayback();
 }
 
 void MW::showAudio(QString file) {
-    // No size to fit to, the same as a video. Not under the folder view, where the next track starts by
-    // itself and the window is in use for something else.
-    if(settings->autoResizeWindow() && centralWidget->currentViewMode() != MODE_FOLDERVIEW)
-        preShowResize(QSize());
+    if(settings->autoResizeWindow() && !preShowResize(QSize())) // no size to fit to, the same as a video
+        return;
     viewerWidget->showAudio(file);
 }
 
@@ -472,8 +485,10 @@ void MW::saveWindowGeometry() {
 // does not apply fullscreen; window size / maximized state only
 void MW::restoreWindowGeometry() {
     this->setGeometry(settings->windowGeometry());
-    if(settings->maximizedWindow())
+    if(settings->maximizedWindow()) {
+        createNativeWindow(this);
         this->setWindowState(Qt::WindowMaximized);
+    }
     updateCurrentDisplay();
 }
 
@@ -717,6 +732,7 @@ void MW::showFullScreen() {
     if(screens.count() > currentDisplay && currentDisplay != _currentDisplay) {
         this->move(screens.at(currentDisplay)->geometry().x(), screens.at(currentDisplay)->geometry().y());
     }
+    createNativeWindow(this);
     QWidget::showFullScreen();
     // try to repaint sooner
     qApp->processEvents();
@@ -727,6 +743,7 @@ void MW::showWindowed() {
     if(isFullScreen())
         QWidget::showNormal();
     restoreWindowGeometry();
+    createNativeWindow(this);
     QWidget::show();
     // try to repaint sooner
     qApp->processEvents();
@@ -789,6 +806,7 @@ void MW::showCropPanel() {
         return;
 
     if(activeSidePanel != SIDEPANEL_CROP) {
+        setupCropPanel(); // setupFullUi() may not have got to it yet
         docWidget->hideFloatingPanel();
         sidePanel->setWidget(cropPanel);
         sidePanel->show();
@@ -1013,7 +1031,17 @@ void MW::showWarning(QString text) {
 }
 
 void MW::showError(QString text) {
-    floatingMessage->showMessage(text, FloatingMessageIcon::ICON_ERROR, 2800);
+    if(currentViewMode() != MODE_FOLDERVIEW) {
+        floatingMessage->showMessage(text, FloatingMessageIcon::ICON_ERROR, 2800);
+        return;
+    }
+    // The other one belongs to the viewer, which is hidden there.
+    if(!folderViewMessage) {
+        folderViewMessage = new FloatingMessage(this);
+        folderViewMessage->setAttribute(Qt::WA_TransparentForMouseEvents); // there are files below it
+    }
+    folderViewMessage->raise(); // above the rename dialog
+    folderViewMessage->showMessage(text, FloatingMessageIcon::ICON_ERROR, 2800);
 }
 
 bool MW::showConfirmation(QString title, QString msg) {

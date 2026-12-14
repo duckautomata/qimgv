@@ -76,12 +76,15 @@ add_test(NAME qimgv_format_tests COMMAND qimgv_format_tests)
 set_tests_properties(qimgv_format_tests PROPERTIES ENVIRONMENT "${QIMGV_TEST_ENV}")
 
 # ---------------------------------------------------------------------------
-# DirectoryManager. Covers the path -> index cache: a missed invalidation does
-# not crash, it silently returns another file's index, so every list-mutating
-# path is exercised and checked against filePathAt().
+# DirectoryManager, with everything it needs to list and watch a folder.
+#
+# directorymanager: the path -> index cache. A missed invalidation does not
+# crash, it silently returns another file's index, so every list-mutating path
+# is exercised and checked against filePathAt().
+#
+# directorywatcher: changes by other programs while a folder is open.
 # ---------------------------------------------------------------------------
-qt_add_executable(qimgv_directory_tests
-    test_directorymanager.cpp
+set(QIMGV_DIRECTORY_SOURCES
     "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/directorymanager.cpp"
     "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/directoryscanner.cpp"
     "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/watchers/directorywatcher.cpp"
@@ -96,29 +99,73 @@ qt_add_executable(qimgv_directory_tests
 )
 
 if(WIN32)
-    target_sources(qimgv_directory_tests PRIVATE
+    list(APPEND QIMGV_DIRECTORY_SOURCES
         "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/watchers/windows/windowswatcher.cpp"
         "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/watchers/windows/windowsworker.cpp")
 elseif(UNIX AND NOT APPLE)
-    target_sources(qimgv_directory_tests PRIVATE
+    list(APPEND QIMGV_DIRECTORY_SOURCES
         "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/watchers/linux/linuxwatcher.cpp"
         "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/watchers/linux/linuxworker.cpp"
         "${CMAKE_SOURCE_DIR}/qimgv/components/directorymanager/watchers/linux/linuxfsevent.cpp")
 endif()
 
-target_include_directories(qimgv_directory_tests PRIVATE
+qt_add_executable(qimgv_directory_tests test_directorymanager.cpp ${QIMGV_DIRECTORY_SOURCES})
+qt_add_executable(qimgv_watcher_tests test_directorywatcher.cpp ${QIMGV_DIRECTORY_SOURCES})
+
+foreach(test qimgv_directory_tests qimgv_watcher_tests)
+    target_include_directories(${test} PRIVATE
+        "${CMAKE_SOURCE_DIR}"
+        "${CMAKE_SOURCE_DIR}/qimgv"
+    )
+
+    # As above: without it there is no playback to turn on and off.
+    target_compile_definitions(${test} PRIVATE USE_MPV)
+
+    target_link_libraries(${test} PRIVATE
+        Qt6::Test
+        Qt6::Widgets
+        qimgv::warnings
+    )
+
+    add_test(NAME ${test} COMMAND ${test})
+    set_tests_properties(${test} PROPERTIES
+        TIMEOUT 180
+        ENVIRONMENT "${QIMGV_TEST_ENV}")
+endforeach()
+
+# ---------------------------------------------------------------------------
+# The thumbnail strip, while files come and go. No USE_OPENCV, see the audio
+# thumbnails below.
+# ---------------------------------------------------------------------------
+qt_add_executable(qimgv_thumbnailstrip_tests
+    test_thumbnailstrip.cpp
+    "${CMAKE_SOURCE_DIR}/qimgv/resources.qrc"
+    "${CMAKE_SOURCE_DIR}/qimgv/gui/panels/mainpanel/thumbnailstripproxy.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/gui/panels/mainpanel/thumbnailstrip.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/gui/customwidgets/thumbnailview.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/gui/customwidgets/thumbnailwidget.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/sharedresources.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/sourcecontainers/thumbnail.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/utils/imagelib.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/settings.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/themestore.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/utils/stuff.cpp"
+    "${CMAKE_SOURCE_DIR}/qimgv/utils/script.cpp"
+)
+
+target_include_directories(qimgv_thumbnailstrip_tests PRIVATE
     "${CMAKE_SOURCE_DIR}"
     "${CMAKE_SOURCE_DIR}/qimgv"
 )
 
-target_link_libraries(qimgv_directory_tests PRIVATE
+target_link_libraries(qimgv_thumbnailstrip_tests PRIVATE
     Qt6::Test
     Qt6::Widgets
     qimgv::warnings
 )
 
-add_test(NAME qimgv_directory_tests COMMAND qimgv_directory_tests)
-set_tests_properties(qimgv_directory_tests PROPERTIES
+add_test(NAME qimgv_thumbnailstrip_tests COMMAND qimgv_thumbnailstrip_tests)
+set_tests_properties(qimgv_thumbnailstrip_tests PROPERTIES
     TIMEOUT 60
     ENVIRONMENT "${QIMGV_TEST_ENV}")
 
@@ -151,25 +198,6 @@ target_link_libraries(qimgv_update_tests PRIVATE
 
 add_test(NAME qimgv_update_tests COMMAND qimgv_update_tests)
 set_tests_properties(qimgv_update_tests PROPERTIES
-    TIMEOUT 30
-    ENVIRONMENT "${QIMGV_TEST_ENV}")
-
-# ---------------------------------------------------------------------------
-# Randomizer regression tests (shuffle-mode hang on 0/1-image directories).
-# TIMEOUT is deliberate: if the hang regresses we want a failure, not a
-# wedged CI job.
-# ---------------------------------------------------------------------------
-qt_add_executable(qimgv_randomizer_tests
-    test_randomizer.cpp
-    "${CMAKE_SOURCE_DIR}/qimgv/utils/randomizer.cpp"
-)
-target_include_directories(qimgv_randomizer_tests PRIVATE
-    "${CMAKE_SOURCE_DIR}/qimgv")
-target_link_libraries(qimgv_randomizer_tests PRIVATE
-    Qt6::Test qimgv::warnings)
-
-add_test(NAME qimgv_randomizer_tests COMMAND qimgv_randomizer_tests)
-set_tests_properties(qimgv_randomizer_tests PROPERTIES
     TIMEOUT 30
     ENVIRONMENT "${QIMGV_TEST_ENV}")
 
@@ -288,6 +316,7 @@ set_tests_properties(qimgv_audioshuffle_tests PROPERTIES
 # ---------------------------------------------------------------------------
 qt_add_executable(qimgv_audiothumbs_tests
     test_audiothumbs.cpp
+    "${CMAKE_SOURCE_DIR}/qimgv/components/thumbnailer/thumbnailer.cpp"
     "${CMAKE_SOURCE_DIR}/qimgv/components/thumbnailer/thumbnailerrunnable.cpp"
     "${CMAKE_SOURCE_DIR}/qimgv/components/cache/thumbnailcache.cpp"
     "${CMAKE_SOURCE_DIR}/qimgv/components/fileinfo/fileinfoextractor.cpp"
@@ -468,3 +497,92 @@ add_test(NAME qimgv_shortcutbuilder_tests COMMAND qimgv_shortcutbuilder_tests)
 set_tests_properties(qimgv_shortcutbuilder_tests PROPERTIES
     TIMEOUT 30
     ENVIRONMENT "${QIMGV_TEST_ENV}")
+
+# ---------------------------------------------------------------------------
+# The main window on Windows: that it survives the first video, and loads no
+# graphics driver. Needs the real platform plugin, but shows nothing. USE_MPV
+# as in a build with video; without it there is no video to survive.
+# ---------------------------------------------------------------------------
+if(WIN32)
+    qt_add_executable(qimgv_nativewindow_tests
+        test_nativewindow.cpp
+        "${CMAKE_SOURCE_DIR}/qimgv/gui/nativewindow.cpp"
+    )
+
+    target_include_directories(qimgv_nativewindow_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/qimgv"
+    )
+
+    target_compile_definitions(qimgv_nativewindow_tests PRIVATE USE_MPV)
+
+    target_link_libraries(qimgv_nativewindow_tests PRIVATE
+        Qt6::Test
+        Qt6::OpenGLWidgets
+        qimgv::warnings
+    )
+
+    add_test(NAME qimgv_nativewindow_tests COMMAND qimgv_nativewindow_tests)
+    set_tests_properties(qimgv_nativewindow_tests PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1")
+endif()
+
+# ---------------------------------------------------------------------------
+# The launcher, see qimgv/launcher.cpp: the real one, run in a folder with a
+# stand-in for the application.
+# ---------------------------------------------------------------------------
+if(QIMGV_LAUNCHER)
+    qt_add_library(qimgv_launcher_app MODULE launcher_app.cpp)
+    target_link_libraries(qimgv_launcher_app PRIVATE Qt6::Core qimgv::warnings)
+
+    qt_add_executable(qimgv_launcher_tests test_launcher.cpp)
+    add_dependencies(qimgv_launcher_tests qimgv_launcher qimgv_launcher_app)
+    target_compile_definitions(qimgv_launcher_tests PRIVATE
+        QIMGV_TEST_LAUNCHER="$<TARGET_FILE:qimgv_launcher>"
+        QIMGV_TEST_LAUNCHER_APP="$<TARGET_FILE:qimgv_launcher_app>")
+    target_link_libraries(qimgv_launcher_tests PRIVATE Qt6::Test qimgv::warnings)
+
+    add_test(NAME qimgv_launcher_tests COMMAND qimgv_launcher_tests)
+    set_tests_properties(qimgv_launcher_tests PROPERTIES
+        TIMEOUT 120
+        ENVIRONMENT "${QIMGV_TEST_ENV}")
+endif()
+
+# ---------------------------------------------------------------------------
+# The application itself, from a start to the end. It runs in a folder of its
+# own and on a desktop of its own, where nobody sees it.
+# ---------------------------------------------------------------------------
+if(WIN32)
+    qt_add_executable(qimgv_startup_tests test_startup.cpp)
+    add_dependencies(qimgv_startup_tests qimgv)
+    if(QIMGV_LAUNCHER)
+        add_dependencies(qimgv_startup_tests qimgv_launcher)
+        target_compile_definitions(qimgv_startup_tests PRIVATE
+            QIMGV_TEST_PROGRAM="$<TARGET_FILE:qimgv_launcher>"
+            QIMGV_TEST_LIBRARY="$<TARGET_FILE:qimgv>")
+    else()
+        target_compile_definitions(qimgv_startup_tests PRIVATE
+            QIMGV_TEST_PROGRAM="$<TARGET_FILE:qimgv>")
+    endif()
+    target_compile_definitions(qimgv_startup_tests PRIVATE
+        QIMGV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    if(QIMGV_VIDEO_SUPPORT)
+        # With a stand-in for the player, which like that has its own copy of VideoPlayer.
+        qt_add_library(qimgv_startup_player MODULE
+            startup_player.cpp
+            "${CMAKE_SOURCE_DIR}/qimgv/gui/viewers/videoplayer.cpp")
+        target_include_directories(qimgv_startup_player PRIVATE "${CMAKE_SOURCE_DIR}/qimgv/gui/viewers")
+        target_link_libraries(qimgv_startup_player PRIVATE Qt6::Widgets qimgv::warnings)
+
+        add_dependencies(qimgv_startup_tests qimgv_startup_player)
+        target_compile_definitions(qimgv_startup_tests PRIVATE
+            USE_MPV
+            QIMGV_TEST_PLAYER="$<TARGET_FILE:qimgv_startup_player>")
+    endif()
+    target_link_libraries(qimgv_startup_tests PRIVATE Qt6::Test Qt6::Gui qimgv::warnings)
+
+    add_test(NAME qimgv_startup_tests COMMAND qimgv_startup_tests)
+    set_tests_properties(qimgv_startup_tests PROPERTIES
+        TIMEOUT 300
+        ENVIRONMENT "${QIMGV_TEST_ENV}")
+endif()

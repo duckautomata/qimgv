@@ -16,6 +16,4 @@ public:
     DummyWatcherPrivate(DirectoryWatcher *watcher) : DirectoryWatcherPrivate(watcher, new DummyWatcherWorker()) {}
 };
 
-DummyWatcher::DummyWatcher() : DirectoryWatcher(new DummyWatcherPrivate(this)) {
-    qDebug() << TAG << MESSAGE;
-}
+DummyWatcher::DummyWatcher() : DirectoryWatcher(new DummyWatcherPrivate(this)) {}

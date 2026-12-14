@@ -118,6 +118,13 @@ cmake --build --preset dev
 
    `avif`, `heic`, `jxl` and `webp` should all show `[x]`.
 
+`qimgv.exe` is only a small launcher here; the application is in `qimgv.dll` next to it. That makes
+the first start after a reboot faster, see
+[WINDOWS-NOTES.md](WINDOWS-NOTES.md#the-first-start-after-a-reboot). In an IDE, the target to run is
+`qimgv_launcher`, which builds the application as well. Breakpoints in qimgv's code stay pending until
+the launcher has loaded the DLL. If that gets in your way, configure with `-DQIMGV_LAUNCHER=OFF` for a
+single executable.
+
 ### Editor setup
 
 `compile_commands.json` lands in `build/dev/`, so any clangd-based editor works with no
@@ -138,7 +145,8 @@ cmake --build --preset windows-msys2
 ```
 
 `package-windows.sh` runs `windeployqt`, then walks the binaries with `ldd` to copy every MSYS2 DLL
-they actually need. There is no hardcoded DLL list to go stale.
+they actually need. There is no hardcoded DLL list to go stale. In the same way it writes
+`preload.txt`, which tells the launcher what to have the virus scanner check in parallel.
 
 ### MSVC
 
@@ -187,8 +195,10 @@ folder and pick a preset.
 ctest --preset dev
 ```
 
-Tests run headless via `QT_QPA_PLATFORM=offscreen`. Format-detection tests skip themselves when the
-relevant image plugin isn't installed, so a bare system won't produce false failures.
+Tests run headless via `QT_QPA_PLATFORM=offscreen`. On Windows two of them need the real thing and use
+windows you cannot see: one never shows its own, the other starts qimgv on a desktop of its own.
+Format-detection tests skip themselves when the relevant image plugin isn't installed, so a bare system
+won't produce false failures.
 
 ### Useful options
 
@@ -202,6 +212,7 @@ relevant image plugin isn't installed, so a bare system won't produce false fail
 | `QIMGV_LTO` | ON | link-time optimization in Release |
 | `QIMGV_WERROR` | OFF | warnings become errors (CI uses this) |
 | `QIMGV_SANITIZE` | OFF | ASan + UBSan |
+| `QIMGV_LAUNCHER` | ON | Windows with MSYS2, or another MinGW-w64 that is new enough: a small `qimgv.exe` that loads `qimgv.dll` |
 
 The pre-fork option names (`VIDEO_SUPPORT`, `EXIV2`, `OPENCV_SUPPORT`, `KDE_SUPPORT`) still work but
 emit a deprecation warning.

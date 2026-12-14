@@ -24,9 +24,6 @@ public:
     void handleMovedFromEvent(const QString &name, uint cookie);
     void handleMovedToEvent(const QString &name, uint cookie);
 
-    int watcher;
-    int watchObject;
-
     QVector<QSharedPointer<WatcherEvent>> watcherEvents;
 
 protected:

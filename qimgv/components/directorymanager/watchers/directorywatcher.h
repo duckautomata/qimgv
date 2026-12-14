@@ -4,6 +4,10 @@
 
 class DirectoryWatcherPrivate;
 
+// Reports what other programs do to the files in a folder, from observe() to stopObserving().
+//
+// A watcher is for one folder, the next folder gets a new one. The old one may still have something to report, and this
+// way that cannot be taken for news from the new folder.
 class DirectoryWatcher : public QObject {
     Q_OBJECT
 public:
@@ -17,6 +21,8 @@ public:
 
 public Q_SLOTS:
     void observe();
+    // Does not wait for the end, which observingStopped() announces: with a folder on a network drive it takes an
+    // answer from the server.
     void stopObserving();
 
 signals:
@@ -25,7 +31,6 @@ signals:
     void fileRenamed(const QString &old, const QString &now);
     void fileModified(const QString &filePath);
 
-    void observingStarted();
     void observingStopped();
 
 protected:

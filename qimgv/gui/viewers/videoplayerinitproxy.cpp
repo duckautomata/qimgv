@@ -33,14 +33,15 @@ VideoPlayerInitProxy::VideoPlayerInitProxy(QWidget *parent) : VideoPlayer(parent
     // long before the first settingsChanged.
     mTransparencyGrid = settings->transparencyGrid();
 
-#ifdef USE_MPV
+#if defined(USE_MPV) && (!defined(_WIN32) || QT_VERSION < QT_VERSION_CHECK(6, 8, 0))
     // Adding the first QOpenGLWidget to a window that is already on screen makes
-    // Qt switch the backing store to a texture-composited one, and on Windows
-    // that destroys and recreates the native window -- qimgv visibly blinks shut
-    // and reopens the first time you land on a video. Parking an empty hidden
+    // Qt switch the backing store to a texture-composited one, and that may
+    // destroy and recreate the native window -- qimgv visibly blinks shut and
+    // reopens the first time you land on a video. Parking an empty hidden
     // QOpenGLWidget here means the window is already texture-backed before it is
-    // ever shown. It is never laid out and never painted, so it never creates a
-    // GL context; the cost is one QWidget.
+    // ever shown. On Windows there is a cheaper way since Qt 6.8, see
+    // createNativeWindow(): this one has to load the graphics driver before the
+    // window can appear.
     glBackingStorePin = new QOpenGLWidget(this);
     glBackingStorePin->hide();
 #endif
@@ -120,6 +121,7 @@ inline bool VideoPlayerInitProxy::initPlayer() {
 
     player->setMuted(!settings->playVideoSounds());
     player->setVolume(settings->volume());
+    player->setLoopPlayback(mLoopPlayback);
     player->setBackgroundColor(bgColor);
     updateTransparencyGrid();
 
@@ -239,6 +241,7 @@ void VideoPlayerInitProxy::setVideoUnscaled(bool mode) {
 }
 
 void VideoPlayerInitProxy::setLoopPlayback(bool mode) {
+    mLoopPlayback = mode;
     if(!player)
         return;
     player->setLoopPlayback(mode);

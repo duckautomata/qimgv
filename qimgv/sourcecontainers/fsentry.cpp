@@ -1,11 +1,13 @@
 #include "fsentry.h"
+#include <QFileInfo>
 
 FSEntry::FSEntry() {}
 
 FSEntry::FSEntry(const QString &path) {
-    std::filesystem::directory_entry stdEntry(toStdString(path));
-    QString name = QString::fromStdString(stdEntry.path().filename().generic_string());
-    if(stdEntry.is_directory()) {
+    std::error_code error; // a lost connection, for example, must not end the program
+    std::filesystem::directory_entry stdEntry(toStdString(path), error);
+    QString name = QFileInfo(path).fileName();
+    if(stdEntry.is_directory(error)) {
         try {
             this->name = name;
             this->path = path;

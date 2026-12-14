@@ -3,26 +3,24 @@
 
 #include <windows.h>
 #include "../watcherworker.h"
-#include <QDebug>
 
 class WindowsWorker : public WatcherWorker {
     Q_OBJECT
 public:
     WindowsWorker();
+    ~WindowsWorker() override;
 
-    void setDirectoryHandle(HANDLE hDir);
-    virtual void run() override;
+    void setRunning(bool running) override;
+    void run() override;
 
 signals:
-    void notifyEvent(PFILE_NOTIFY_INFORMATION);
+    void notifyEvent(quint32 action, const QString &fileName); // FILE_ACTION_*
 
 private:
-    HANDLE hDir = INVALID_HANDLE_VALUE;
-    WCHAR buffer[1024];
-    DWORD bytesReturned;
-    uint POLL_RATE_MS = 1000;
-    void processEvent(FILE_NOTIFY_INFORMATION *fni);
-    void freeHandle();
+    HANDLE stopEvent; // ends whatever run() is waiting for
+
+    bool stoppedWithin(DWORD ms) const;
+    void report(const DWORD *changes);
 };
 
 #endif // WINDOWSWATCHERWORKER_H

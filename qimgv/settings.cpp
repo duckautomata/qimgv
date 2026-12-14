@@ -1,5 +1,5 @@
 #include "settings.h"
-#include <QRegularExpression>
+#include <QBuffer>
 
 Settings *settings = nullptr;
 
@@ -526,14 +526,46 @@ void Settings::setMpvBinary(QString path) {
 }
 //------------------------------------------------------------------------------
 QList<QByteArray> Settings::supportedFormats() {
-    auto formats = QImageReader::supportedImageFormats();
-    formats << "jfif";
+    return supportedImageFormats() + supportedMediaFormats();
+}
+
+bool Settings::isSupportedFormat(QByteArray const &format) {
+    // The two exceptions supportedImageFormats() makes.
+    if(format == "pdf")
+        return false;
+    return format == "jfif" || supportedMediaFormats().contains(format) || isReadableImageFormat(format);
+}
+
+QList<QByteArray> Settings::supportedMediaFormats() {
+    QList<QByteArray> formats;
     if(videoPlayback())
         formats << mVideoFormatsMap.values();
     if(audioPlayback())
         formats << mAudioFormatsMap.values();
-    formats.removeAll("pdf");
     return formats;
+}
+
+QList<QByteArray> const &Settings::supportedImageFormats() {
+    // Built once: which plugins there are cannot change while the process runs.
+    static QList<QByteArray> const formats = [] {
+        QList<QByteArray> list = QImageReader::supportedImageFormats();
+        list << "jfif";
+        list.removeAll("pdf");
+        return list;
+    }();
+    return formats;
+}
+
+bool Settings::isReadableImageFormat(QByteArray const &format) {
+    // canRead() is false for an empty device whatever the format, but to say so it first has to find a reader,
+    // and leaves this error only when there is none. Without autodetection it looks no further than the plugin
+    // whose metadata lists the format.
+    QBuffer empty;
+    empty.open(QIODevice::ReadOnly);
+    QImageReader reader(&empty, format);
+    reader.setAutoDetectImageFormat(false);
+    (void)reader.canRead();
+    return reader.error() != QImageReader::UnsupportedFormatError;
 }
 //------------------------------------------------------------------------------
 // (for open/save dialogs, as a single string)
@@ -546,19 +578,6 @@ QString Settings::supportedFormatsFilter() {
         filters.append("*." + QString(formats.at(i)) + " ");
     filters.append(")");
     return filters;
-}
-//------------------------------------------------------------------------------
-QString Settings::supportedFormatsRegex() {
-    QString filter;
-    QList<QByteArray> formats = supportedFormats();
-    filter.append(".*\\.(");
-    // Escaped: an extension is literal text, and one with a '+' or '.' in it would otherwise change the
-    // meaning of the whole pattern.
-    for(int i = 0; i < formats.count(); i++)
-        filter.append(QRegularExpression::escape(QString(formats.at(i))) + "|");
-    filter.chop(1);
-    filter.append(")$");
-    return filter;
 }
 //------------------------------------------------------------------------------
 // returns list of mime types

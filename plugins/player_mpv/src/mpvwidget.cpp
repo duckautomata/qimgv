@@ -315,8 +315,6 @@ void MpvWidget::handle_mpv_event(mpv_event *event) {
             if(prop->format == MPV_FORMAT_DOUBLE) {
                 double time = *reinterpret_cast<double *>(prop->data);
                 emit durationChanged(static_cast<int>(time));
-            } else if(prop->format == MPV_FORMAT_NONE) {
-                emit playbackFinished();
             }
         } else if(strcmp(prop->name, "pause") == 0) {
             int mode = *reinterpret_cast<int *>(prop->data);
@@ -328,6 +326,13 @@ void MpvWidget::handle_mpv_event(mpv_event *event) {
         // No payload before libmpv 0.33; that is also when loadfile reports no entry id (kAnyEntry).
         auto startFile = reinterpret_cast<mpv_event_start_file *>(event->data);
         mCover.onStartFile(startFile ? startFile->playlist_entry_id : StaleFrameCover::kAnyEntry);
+        break;
+    }
+    case MPV_EVENT_END_FILE: {
+        // Also one that cannot be played, but not one that another file or stop() has replaced.
+        auto const reason = reinterpret_cast<mpv_event_end_file *>(event->data)->reason;
+        if(reason == MPV_END_FILE_REASON_EOF || reason == MPV_END_FILE_REASON_ERROR)
+            emit playbackFinished();
         break;
     }
     case MPV_EVENT_VIDEO_RECONFIG:

@@ -24,6 +24,7 @@
 #include "settings.h"
 #include "sourcecontainers/documentinfo.h"
 #include "sourcecontainers/mediaprobe.h"
+#include "loadedimageplugins.h"
 
 namespace {
 
@@ -436,6 +437,7 @@ class Test_FormatDetect : public QObject {
 
 private slots:
     void initTestCase();
+    void loadsNoNeedlessPlugin(); // the first one, as others load them all
     void detectsType_data();
     void detectsType();
     void decodesAnimatedAvif();
@@ -450,6 +452,8 @@ private slots:
     void audioPlaybackOff();
     void videoPlaybackOff();
     void allPlaybackOff();
+    void singleFormatsMatchTheLists_data();
+    void singleFormatsMatchTheLists();
     void probeSurvivesDamagedFiles();
     void probeSurvivesHostileFiles();
 
@@ -488,6 +492,18 @@ void Test_FormatDetect::initTestCase() {
     settings->setVideoPlayback(true);
     settings->setAudioPlayback(true);
     QVERIFY(mTemp.isValid());
+}
+
+// Opening a picture used to load every image plugin there is, and after a reboot the window had to wait until a
+// virus scanner was through with them. It takes only the one for its format.
+void Test_FormatDetect::loadsNoNeedlessPlugin() {
+    const qsizetype before = loadedImagePlugins().size();
+    // Qt reads PNG without a plugin, but one may have to say whether it does APNG.
+    QCOMPARE(int(DocumentInfo(dataPath("png_still.png")).type()), int(STATIC));
+    QVERIFY(settings->isSupportedFormat("png"));
+    QVERIFY(loadedImagePlugins().size() <= before + 1);
+    QVERIFY(settings->isSupportedFormat("jpg"));
+    QVERIFY(loadedImagePlugins().size() <= before + 2);
 }
 
 void Test_FormatDetect::detectsType_data() {
@@ -727,6 +743,46 @@ void Test_FormatDetect::allPlaybackOff() {
     QCOMPARE(int(DocumentInfo(dataPath("audio/theora-video.ogg")).type()), int(STATIC));
     QCOMPARE(int(DocumentInfo(dataPath("audio/vorbis-picture.ogg")).type()), int(STATIC));
     QCOMPARE(int(DocumentInfo(dataPath("audio/mp3-id3v24.mp3")).type()), int(STATIC));
+}
+
+void Test_FormatDetect::singleFormatsMatchTheLists_data() {
+    QTest::addColumn<bool>("video");
+    QTest::addColumn<bool>("audio");
+    QTest::newRow("all playback on") << true << true;
+    QTest::newRow("video off") << false << true;
+    QTest::newRow("audio off") << true << false;
+    QTest::newRow("all playback off") << false << false;
+}
+
+// Asking about one format takes another way through Qt than listing them all does: it exists to not load every
+// image plugin. Both have to give the same answer for every format in the list, including the one that qimgv adds
+// to Qt's, and for the one it takes out.
+void Test_FormatDetect::singleFormatsMatchTheLists() {
+    QFETCH(bool, video);
+    QFETCH(bool, audio);
+    const bool videoBefore = settings->videoPlayback();
+    const bool audioBefore = settings->audioPlayback();
+    const auto restore = qScopeGuard([=] {
+        settings->setVideoPlayback(videoBefore);
+        settings->setAudioPlayback(audioBefore);
+    });
+    settings->setVideoPlayback(video);
+    settings->setAudioPlayback(audio);
+
+    const QList<QByteArray> others = {"jfif", "pdf", "apng", "mp4", "mp3", "ogg", "txt", "exe", "pn", "pngx", ""};
+
+    const QList<QByteArray> supported = settings->supportedFormats();
+    QVERIFY(supported.contains("png"));
+    QVERIFY(supported.contains("jfif"));
+    QVERIFY(!supported.contains("pdf"));
+    QCOMPARE(supported.contains("mp4"), video);
+    QCOMPARE(supported.contains("mp3"), audio);
+    for(const QByteArray &format : supported + others)
+        QVERIFY2(settings->isSupportedFormat(format) == supported.contains(format), format.constData());
+
+    const QList<QByteArray> readable = QImageReader::supportedImageFormats();
+    for(const QByteArray &format : readable + others)
+        QVERIFY2(Settings::isReadableImageFormat(format) == readable.contains(format), format.constData());
 }
 
 void Test_FormatDetect::probeQuickly(const QByteArray &bytes, const char *what) {

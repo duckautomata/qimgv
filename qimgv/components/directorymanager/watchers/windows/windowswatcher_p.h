@@ -5,18 +5,16 @@
 #include "../directorywatcher_p.h"
 
 #include <QObject>
-#include <windows.h>
 #include <QDebug>
 
 class WindowsWatcherPrivate : public DirectoryWatcherPrivate {
     Q_OBJECT
 public:
     explicit WindowsWatcherPrivate(WindowsWatcher *qq = 0);
-    HANDLE requestDirectoryHandle(const QString &path);
     QString oldFileName;
 
 public slots:
-    void dispatchNotify(PFILE_NOTIFY_INFORMATION notify);
+    void dispatchNotify(quint32 action, const QString &name);
 
 private:
     Q_DECLARE_PUBLIC(WindowsWatcher)
