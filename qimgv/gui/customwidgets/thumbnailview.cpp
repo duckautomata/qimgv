@@ -45,6 +45,15 @@ ThumbnailView::ThumbnailView(Qt::Orientation _orientation, QWidget *parent)
         wayland = true;
 }
 
+// Members go in reverse order, so the list of thumbnails would be gone before the scene takes itself out of this view.
+// That sets the scroll bars back to 0, and their valueChanged() has loadVisibleThumbnails() go through the list that
+// is no longer there. On macOS, where small freed blocks read as zeros, that crashed whenever a view was destroyed
+// while it was visible and scrolled. So nothing is loaded any more, and the scene goes first.
+ThumbnailView::~ThumbnailView() {
+    blockThumbnailLoading = true;
+    setScene(nullptr);
+}
+
 Qt::Orientation ThumbnailView::orientation() {
     return mOrientation;
 }
