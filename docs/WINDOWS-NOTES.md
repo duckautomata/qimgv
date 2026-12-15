@@ -75,11 +75,35 @@ behind the workaround is not recoverable from the code alone.
   lazy, so the first video adds the plugin's `QOpenGLWidget` to a window that
   is already on screen; Qt then switches the backing store to a
   texture-composited one, which on Windows destroys and recreates the native
-  window. Confirmed in isolation — the `HWND` changes. An empty hidden
-  `QOpenGLWidget` parked in the proxy's constructor makes the window
-  texture-backed before it is ever shown and the `HWND` stays put. It is never
-  laid out or painted, so it creates no GL context. Trade-off: qimgv's window
-  is now texture-composited even for people who never open a video.
+  window. Confirmed in isolation — the `HWND` changes. Since Qt 6.8 all that
+  matters is whether the native window was made for OpenGL, so
+  `createNativeWindow()` has it made that way from the start and the `HWND`
+  stays put. Up to 2.1.1 an empty hidden `QOpenGLWidget` in the window did this,
+  and it still does with an older Qt and on the other platforms, but it also has
+  Qt draw everything through OpenGL. On Windows that meant loading the graphics
+  driver before the window could appear, for every image. Trade-off: the first
+  video after an image now waits for the driver, about 0.4 s, once per session.
+- **Changes by other programs were noticed in the first folder only.** The
+  thread that watches a folder went on after it had been told to stop, so for
+  the second folder it counted as running and was not started again. (On Linux it
+  did stop, 0.3 s later, so there about every other folder was watched.) Since
+  2.1.2 every folder has a watcher of its own, and the one before it goes away by
+  itself. The window must not wait for that. Calling off the request for changes
+  takes 0.01 ms for a local folder, which makes waiting look harmless, but for a
+  folder on a network drive it takes an answer from the server, and without one
+  the window would freeze.
+- **A file that is saved is reported as removed.** Most programs save by putting
+  a new file in the place of the old one, each in its own way, and Windows
+  reports every step of it: the old file is removed or gets another name, and
+  then there is a new one. Even renaming `B.png` to `b.PNG` is reported as a
+  removal of `B.png` first. Up to 2.1.1 qimgv believed that and went on to the
+  next file, which Delete then would have removed instead. So a report only says
+  which names to look at, and `DirectoryManager::refreshEntry()` brings the list
+  in line with what is on the disk. A file that gets another name is followed only
+  if nothing has the old name now, or something that was on the list before, as
+  when a folder is renumbered. Otherwise it was put aside for a new version. Some
+  programs do that before the new one is there, for half a millisecond or so,
+  which is why the watcher waits 0.1 s before it reports anything.
 - **Qt Test output is invisible under ctest on Windows.** Qt routes it to
   `OutputDebugString` whenever stderr is not a tty, so a failing test printed
   nothing but an exit code. The test targets now set `QT_FORCE_STDERR_LOGGING`.
@@ -120,10 +144,17 @@ code is shaped the way it is, so change them only with new measurements.
    at the 15 sites that mutate the lists. Sweeping `indexOfFile` across 20k
    files: 1885 ms to 1 ms. Navigating a whole folder: 1870 ms to 1 ms.
 4. **21 `qApp->processEvents()` call sites.** Not removed — the risk the audit
-   flagged is real. Instead every one now passes `ExcludeUserInputEvents`, so a
-   nested loop can no longer deliver a click or a keypress into a half-built
-   widget tree, and `populate()` refuses re-entry and coalesces the pending
-   count.
+   flagged is real. Instead the ones that run while the folder view or the
+   thumbnail strip is being filled now pass `ExcludeUserInputEvents`, so a
+   nested loop there can no longer deliver a click or a keypress into a
+   half-built widget tree, and `populate()` refuses re-entry and coalesces the
+   pending count. Since 2.1.2 the two that run while a file is being put on
+   screen do the same: a keypress handled in there opened the next file first,
+   and then the one before it took its place. What the folder watcher reports
+   still comes in, so the file may be gone by the time it is shown, see
+   `ViewerWidget::showCount()`. The others still deliver input, closing the
+   window included, so whatever follows them has to allow for that.
+   `Core::showGui()` is an example.
 5. **`ThumbnailerRunnable::generate` built a `QPixmap` on a worker thread.**
    `Thumbnail` now carries a `QImage` and creates the `QPixmap` on first use,
    which is always on the GUI thread.
@@ -143,6 +174,98 @@ code is shaped the way it is, so change them only with new measurements.
 Two other bugs surfaced while working through the above and are fixed:
 `--gen-thumbs` silently generated nothing after the scan went async, and the
 transparency grid never reached video with an alpha channel.
+
+---
+
+## The first start after a reboot
+
+It used to take 3 to 6 seconds, and every later start half a second. The
+difference is the virus scanner. Windows Defender checks a DLL when it is first
+loaded, whoever loads it has to wait, and a reboot makes it forget what it has
+checked. qimgv comes with over 200 DLLs and loaded some 130 of them, 243 MB,
+before its window, nearly one by one. Not a tenth of the time went into reading
+them.
+
+How long a check takes depends on whether Defender knows the contents, from this
+file or any other: around 3 ms per MB if it does, 12 if it does not. Using a DLL
+does not make it known. Most of those of a 2.1.1 that had been installed for
+weeks still were not.
+
+There are two ways to make that faster, loading fewer DLLs before the window and
+having several checked at once, and qimgv does both. From 2.1.1 to now:
+
+| | window | JPEG on screen | video on screen |
+|---|---|---|---|
+| First start, DLLs unknown to Defender | 3.7 → 0.8 s | 3.9 → 1.0 s | 6.1 → 2.2 s |
+| First start, DLLs known to it | 1.6 → 0.3 s | 1.8 → 0.5 s | 2.9 → 1.3 s |
+| Later starts | 0.45 → 0.11 s | 0.56 → 0.24 s | 0.78 → 0.79 s |
+
+Measured on a Ryzen 7 7800X3D with an NVMe drive, a GeForce RTX 5080 and
+Defender: the first row emulated as described below, the second after a real
+reboot.
+
+- **Image plugins are loaded after the window.** Qt loads all of them to tell
+  which formats it can read, and they bring the codecs with them. So nothing that
+  runs before the window may call `QImageReader::supportedImageFormats()` or
+  `supportedMimeTypes()`, or their `QImageWriter` counterparts.
+  `Settings::isSupportedFormat()` answers for one format and loads just the
+  plugin for that one; the pattern for listing a folder, which does take them
+  all, is put together by the worker that lists it. A start with a folder still
+  has to wait for them, as the folder view loads its icons before the window
+  shows, and Qt lets that wait until the worker is done with the plugins. That
+  is about 0.1 s in the package.
+- **The graphics driver is not loaded for the window.** That took 250 ms for
+  drawing through OpenGL and another 100 ms for a look at the graphics cards
+  through Direct3D 9, on every start. `createNativeWindow()` has the details.
+- **The update check starts a second after the window has appeared.** It loads
+  the network and TLS libraries.
+- **`qimgv.exe` is a small launcher, and the application is in `qimgv.dll`.**
+  Windows loads the DLLs a program is linked with before it runs any of its code,
+  so it takes another program to do something about it. While its main thread
+  loads `qimgv.dll` the usual way, up to 8 more open the DLLs listed in
+  `preload.txt`, and Defender checks these in parallel. `package-windows.sh`
+  writes that list with the help of `ldd`. A build that was never packaged has
+  none and starts as if there were no launcher. With 8 threads the largest DLL
+  takes as long as all the others together; 16 were slower.
+
+Tried and left out:
+
+- Loading the graphics driver in the background after the start. It makes the
+  first video up to 0.2 s faster, but everybody else would load it for nothing.
+  It would also mean creating an OpenGL context on another thread, and Qt
+  registers its window classes without a lock.
+- Setting up the MIME database on a second thread: no difference in 25
+  alternating runs.
+- A smaller `libicudt78.dll`. That one file takes 0.6 s to check, and with only
+  the data that qimgv needs 0.07 s, for a window 0.1 s earlier. It would have to
+  be built and shipped by us, though.
+
+Not tried: signing the DLLs. It is hard to say what that would bring. With nine
+signed DLLs of other programs, unknown to Defender, the check of Qt's four took
+four to six times as long once the signature was taken out, and for the other
+five it made no difference.
+
+**What to look out for.** When something new is loaded before the window, nothing
+breaks; the first start is just slower again. `test_startup.cpp` watches over the
+first two points above by looking at what is loaded when the window appears, and
+`test_directorymanager.cpp`, `test_formatdetect.cpp` and `test_nativewindow.cpp`
+over the places that used to get them wrong. For anything else, start qimgv
+without a file, look at which DLLs it has loaded, for example with Process
+Explorer, and compare that with the first part of `preload.txt`. With a file
+there are many more: right after the window, the listing of its folder loads all
+the image plugins.
+
+**Measuring it.** A second start says nothing, and a reboot for every
+measurement is slow. Defender also checks a DLL again once something was written
+to it. It does so in the background after a moment, however, so the write has to
+happen at the last moment. That takes a small program, which is not in this
+repository: it holds an oplock on every DLL of the package and changes each one
+when qimgv opens it. The checksum in the PE header is a good place, as Windows
+does not look at it. Writing the same bytes again works too, but then it is up to
+Defender whether it takes the contents for known. Test packages that had been
+started dozens of times were unknown to it all day, and known after the next
+reboot. Take several runs and the median, the first one after a break is always
+slower.
 
 ---
 
@@ -173,6 +296,11 @@ diffing it, which is not the same thing.
   the gate on a present `apng` reader is deliberate — qimgv shows frame 1 rather
   than claiming an animation it cannot play. Building
   [QtApng](https://github.com/Skycoder42/QtApng) would fix it.
+- **Without a usable OpenGL driver, videos do not play and the picture
+  freezes.** With the first video Qt starts to draw the window through OpenGL,
+  so from then on it keeps showing what it showed last, while the title moves on.
+  That takes OpenGL 2, which some virtual machines and PCs without a graphics
+  driver do not have. Up to 2.1.1 the window stayed empty there from the start.
 - **`MapOverlay` is dead code.** ~320 lines, a minimap widget, zero
   instantiations anywhere in the tree, still compiled into the binary. It was
   kept and fixed (its `enterEvent` had the wrong Qt6 signature) only because it
@@ -192,6 +320,30 @@ scan code, so `vk` alone is not enough) and bit 24 set for extended keys such as
 the arrows. That is how keyboard behaviour of the audio view was checked for
 2.1.0, together with `PrintWindow` for screenshots. Mouse clicks still have to
 be checked by hand.
+
+A desktop of its own keeps such a test out of your way, and your typing out of
+the test: create one with `CreateDesktopW` and name it in `STARTUPINFO.lpDesktop`
+when starting both the test and qimgv. The windows open there, unseen, and never
+take the focus. Both of the above work on it; `test_startup.cpp` is an example.
+Only a key that you hold down while the window comes up, such as Shift, still gets
+in the way: nothing over there releases it, so it goes with every key from then
+on. Join the two threads with `AttachThreadInput()`, set all keys to released with
+`SetKeyboardState()`, and keep them joined. That is also how to hold Shift for the
+app, only that Qt goes by `VK_LSHIFT`. With `QT_QPA_PLATFORM` set to
+`windows:dialogs=none` the dialog for opening a file is Qt's own. It takes a path
+as `WM_CHAR` messages and adds nothing to your list of recent files, but remembers
+its folders in the registry, for every Qt program.
+
+Never read pixels through `GetDC()` there, not even the window's own: they can be
+those of your real screen, with whatever is open on it. `PrintWindow` with
+`PW_RENDERFULLCONTENT` only ever returns the window.
+
+Do not time anything that way, though. Qt looks up the graphics cards twice
+before it first uses OpenGL, and on such a desktop that takes 0.24 s each time
+instead of 0.07. Windows 11 also slows programs down while nobody can see their
+window, there as well as when the display has gone to sleep. A start with a video
+then takes a quarter longer. Calling `SetProcessInformation()` with
+`ProcessPowerThrottling` for the process turns that part off.
 
 Non-interactive entry points that do work, and are worth reaching for first:
 

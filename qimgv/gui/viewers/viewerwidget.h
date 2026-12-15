@@ -28,6 +28,9 @@ public:
     bool showImage(std::unique_ptr<QPixmap> pixmap);
     bool showAnimation(std::shared_ptr<QMovie> movie);
     void onScalingFinished(std::unique_ptr<QPixmap> scaled);
+    // Goes up with whatever is put on screen or taken off it. Whoever processes events on the way there can tell by it
+    // that something newer has come up, because the file is gone or has been replaced.
+    int showCount() const;
     bool isDisplaying();
     bool isShowingVideo();
     bool isShowingAudio();
@@ -51,12 +54,13 @@ private:
     ZoomIndicatorOverlayProxy *zoomIndicator;
     ClickZoneOverlay *clickZoneOverlay;
 
-    void enableImageViewer();
+    bool enableImageViewer();
     void enableVideoPlayer();
     void enableAudioView();
     AudioView *audio();
 
     CurrentWidget currentWidget;
+    int mShowCount = 0;
     bool mInteractionEnabled, mWaylandCursorWorkaround;
     QTimer cursorTimer;
     const int CURSOR_HIDE_TIMEOUT_MS = 1000;

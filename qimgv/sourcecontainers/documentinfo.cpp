@@ -3,16 +3,13 @@
 
 #include <QHash>
 
-// Plugin availability cannot change while the process is running, so build
-// the set once. QImageReader::supportedImageFormats() walks the plugin loader
-// and allocates a fresh QList on every call, which is measurable when
-// scanning a directory of thousands of images.
-static const QSet<QByteArray> &readableFormats() {
-    static const QSet<QByteArray> formats = [] {
-        const QList<QByteArray> list = QImageReader::supportedImageFormats();
-        return QSet<QByteArray>(list.begin(), list.end());
-    }();
-    return formats;
+// Plugin availability cannot change while the process is running, so ask once:
+// this is wanted for every PNG. Not through the list of all readable formats,
+// which loads every image plugin -- PNG itself needs none, and one is often the
+// first file opened.
+static bool canReadApng() {
+    static const bool readable = Settings::isReadableImageFormat("apng");
+    return readable;
 }
 
 DocumentInfo::DocumentInfo(QString path)
@@ -113,7 +110,7 @@ void DocumentInfo::detectFormat() {
         mFormat = "jpg";
         mDocumentType = DocumentType::STATIC;
     } else if(mimeName == "image/png") {
-        if(readableFormats().contains(QByteArrayLiteral("apng")) && detectAPNG()) {
+        if(canReadApng() && detectAPNG()) {
             mFormat = "apng";
             mDocumentType = DocumentType::ANIMATED;
         } else {

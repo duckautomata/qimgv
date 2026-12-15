@@ -31,6 +31,14 @@ mkdir -p "$DIST_DIR"
 
 echo "==> Copying qimgv"
 cp "$BUILD_DIR/bin/qimgv.exe" "$DIST_DIR/"
+# The exe only loads the application, which is in qimgv.dll, unless the build has
+# QIMGV_LAUNCHER=OFF. Then it needs Qt itself, and a qimgv.dll is a leftover.
+# Either way APP is the file that needs Qt and the rest.
+APP="$DIST_DIR/qimgv.exe"
+if [[ "$(ldd "$APP")" != *Qt6Core* ]]; then
+    cp "$BUILD_DIR/bin/qimgv.dll" "$DIST_DIR/"
+    APP="$DIST_DIR/qimgv.dll"
+fi
 HAVE_VIDEO=0
 if [[ -f "$BUILD_DIR/bin/plugins/player_mpv.dll" ]]; then
     mkdir -p "$DIST_DIR/plugins"
@@ -44,7 +52,7 @@ fi
 echo "==> Running windeployqt (Qt libs, platform + imageformat plugins)"
 windeployqt6 --release --no-compiler-runtime --no-translations \
              --no-system-d3d-compiler --no-opengl-sw \
-             "$DIST_DIR/qimgv.exe" 2>&1 | sed 's/^/    /'
+             "$APP" 2>&1 | sed 's/^/    /'
 
 echo "==> Adding kimageformats plugins (AVIF / JPEG XL / HEIF / ...)"
 KIF_DIR="/ucrt64/share/qt6/plugins/imageformats"
@@ -69,7 +77,7 @@ collect_deps() {
 }
 
 declare -A SEEN=()
-QUEUE=("$DIST_DIR/qimgv.exe")
+QUEUE=("$APP")
 [[ -f "$DIST_DIR/plugins/player_mpv.dll" ]] && QUEUE+=("$DIST_DIR/plugins/player_mpv.dll")
 while IFS= read -r -d '' f; do QUEUE+=("$f"); done \
     < <(find "$DIST_DIR" -name '*.dll' -print0)
@@ -97,6 +105,53 @@ if [[ $HAVE_VIDEO -eq 1 && -f "$MSYS_BIN/mpv.exe" ]]; then
     cp "$MSYS_BIN/mpv.exe" "$DIST_DIR/"
 else
     echo "==> No video support in this build; skipping mpv.exe"
+fi
+
+# --------------------------------------------------------------------------
+# preload.txt: what qimgv.exe has the virus scanner check in parallel while it
+# starts. qimgv/launcher.cpp explains what for.
+#
+# The window has to wait for the first list, so that is only what loads before
+# it: the application, the platform and style plugins, all they need, and the
+# image plugins themselves, which Qt opens to see what formats they are for. A
+# file given on the command line loads before it too, hence what JPEG and WebP
+# need; PNG and GIF need nothing. The second list is for the first folder and
+# the first video or audio file: what the other image plugins need, and then
+# the player. A start with a folder has to wait for all of the former, and one
+# with a HEIC or AVIF file, for example, for what its plugin needs.
+# --------------------------------------------------------------------------
+if [[ "$APP" == *.dll ]]; then
+    echo "==> Writing preload.txt"
+    cd "$DIST_DIR"
+    # These files, as far as there are any, and every DLL in the package they
+    # need. The largest first, or the last one could be a large one that a
+    # single thread is busy with.
+    with_deps() {
+        { printf '%s\n' "$@"; { ldd "$@" 2>/dev/null || true; } | awk '/=>/ {print $1}'; } \
+            | sort -u \
+            | while read -r f; do if [[ -f "$f" ]]; then stat -c '%s %n' "$f"; fi; done \
+            | sort -rn | cut -d' ' -f2-
+    }
+    {
+        echo "# DLLs that qimgv.exe opens in parallel while it starts, for the virus"
+        echo "# scanner to check them all at once. Without this file qimgv works just as"
+        echo "# well, but takes longer to start after a reboot."
+        with_deps qimgv.dll platforms/*.dll styles/*.dll imageformats/q{jpeg,webp}.dll
+        ls -S imageformats/*.dll
+        echo
+        with_deps imageformats/*.dll
+        if [[ $HAVE_VIDEO -eq 1 ]]; then with_deps plugins/*.dll; fi
+    } | awk '/^$/ || !seen[$0]++' > preload.txt
+    # A build that forgot half of it would only be slower, which nobody notices.
+    FIRST="$(sed '/^$/q' preload.txt)"
+    for f in qimgv.dll Qt6Core.dll Qt6Gui.dll Qt6Widgets.dll platforms/qwindows.dll; do
+        if ! grep -qxF "$f" <<< "$FIRST"; then
+            echo "error: $f is missing from the first list in preload.txt" >&2
+            exit 1
+        fi
+    done
+    echo "    $(grep -c '\.dll$' <<< "$FIRST") DLLs before the window, $(sed '1,/^$/d' preload.txt | wc -l) after"
+    cd - >/dev/null
 fi
 
 echo "==> Portable-mode directories"

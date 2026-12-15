@@ -73,7 +73,7 @@ void DirectoryPresenter::onFileRemoved(QString filePath, int index) {
     view->removeItem(mShowDirs ? index + model->dirCount() : index);
 }
 
-void DirectoryPresenter::onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo) {
+void DirectoryPresenter::onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo, bool over) {
     Q_UNUSED(fromPath)
     Q_UNUSED(toPath)
     if(!view)
@@ -82,15 +82,19 @@ void DirectoryPresenter::onFileRenamed(QString fromPath, int indexFrom, QString 
         indexFrom += model->dirCount();
         indexTo += model->dirCount();
     }
+    if(indexFrom == indexTo && !over) { // keeps its place, and whether it is selected
+        view->reloadItem(indexTo);
+        return;
+    }
     auto oldSelection = view->selection();
     view->removeItem(indexFrom);
-    view->insertItem(indexTo);
+    over ? view->reloadItem(indexTo) : view->insertItem(indexTo);
     // re-select if needed
     if(oldSelection.contains(indexFrom)) {
         if(oldSelection.count() == 1) {
             view->select(indexTo);
             view->focusOn(indexTo);
-        } else if(oldSelection.count() > 1) {
+        } else if(!view->selection().contains(indexTo)) {
             view->select(view->selection() << indexTo);
         }
     }
@@ -122,6 +126,10 @@ void DirectoryPresenter::onDirRenamed(QString fromPath, int indexFrom, QString t
     Q_UNUSED(toPath)
     if(!view || !mShowDirs)
         return;
+    if(indexFrom == indexTo) {
+        view->reloadItem(indexTo);
+        return;
+    }
     auto oldSelection = view->selection();
     view->removeItem(indexFrom);
     view->insertItem(indexTo);

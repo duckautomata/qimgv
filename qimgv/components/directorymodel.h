@@ -58,7 +58,11 @@ public:
     bool isLoaded(int index) const;
     bool isLoaded(QString filePath) const;
     void reload(QString filePath);
+    // Back to what is on the disk. Also for a file that the user has agreed to write over: what was not saved of the
+    // old one goes with it.
+    void discardEdits(const QString &filePath);
     QString filePathAt(int index) const;
+    QStringList fileList() const;
     void unloadExcept(QString filePath, bool keepNearby);
     const FSEntry &fileEntryAt(int index) const;
 
@@ -75,7 +79,7 @@ public:
     FileListSource source();
 signals:
     void fileRemoved(QString filePath, int index);
-    void fileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo);
+    void fileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo, bool over);
     void fileAdded(QString filePath);
     void fileModified(QString filePath);
     void dirRemoved(QString dirPath, int index);
@@ -93,12 +97,14 @@ private:
     Loader loader;
     Cache cache;
     FileListSource fileListSource;
+    bool forgetEdits(const QString &filePath);
+    bool reloadIfChanged(const QString &filePath);
 
 private slots:
     void onImageReady(std::shared_ptr<Image> img, const QString &path);
     void onSortingChanged();
     void onFileAdded(QString filePath);
     void onFileRemoved(QString filePath, int index);
-    void onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo);
+    void onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo, bool over);
     void onFileModified(QString filePath);
 };

@@ -16,7 +16,6 @@
 #include "components/scriptmanager/scriptmanager.h"
 #include "components/updatechecker.h"
 #include "gui/mainwindow.h"
-#include "utils/randomizer.h"
 #include "utils/audioshuffle.h"
 #include "gui/dialogs/printdialog.h"
 
@@ -39,6 +38,8 @@ class Core : public QObject {
 public:
     Core();
     void showGui();
+    // Whether the window has been closed.
+    bool isClosing() const { return closing; }
 
 public slots:
     void updateInfoString();
@@ -59,6 +60,7 @@ private:
 
     // ui stuff
     MW *mw;
+    bool closing = false;
 
     UpdateChecker updateChecker;
 
@@ -91,8 +93,8 @@ private:
     QMimeData *getMimeDataForImage(std::shared_ptr<Image> img, MimeDataTarget target);
     QTranslator *translator = nullptr;
 
-    Randomizer randomizer;
-    void syncRandomizer();
+    AudioShuffle fileShuffle; // of all files, for the random mode
+    int randomIndex(bool forward);
 
     AudioPlaybackMode audioMode = AUDIO_MODE_SINGLE;
     AudioShuffle audioShuffle;
@@ -105,8 +107,8 @@ private:
     bool audioForward = true;
     // The track playAudio() is loading; see audioModeNavigates().
     QString pendingAudio;
-    // Since the current audio file was shown or started over; see onAudioPlaybackFinished().
-    QElapsedTimer audioClock;
+    // Since the last video or audio file was shown or started over; see onPlaybackFinished().
+    QElapsedTimer playbackClock;
     // An audio file that ended or failed before its folder was listed; see deferAudioEnd().
     QString deferredAudioEnd;
     bool deferredAudioFailed = false;

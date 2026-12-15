@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 
 #include "components/directorymanager/directorymanager.h"
+#include "loadedimageplugins.h"
 #include "settings.h"
 
 class Test_DirectoryManager : public QObject {
@@ -34,6 +35,10 @@ private slots:
     void asyncScanLeavesListEmptyOnReturn();
     void recursiveLoadIsImmediate();
     void scanningFlagTracksTheListing();
+    void listsTheFormatsItWasGiven();
+    void followsThePlaybackSettings();
+    void hasOneOrder_data();
+    void hasOneOrder();
 
 private:
     QTemporaryDir dir;
@@ -66,6 +71,18 @@ void Test_DirectoryManager::initTestCase() {
     QCoreApplication::setOrganizationName("qimgv-test");
     QCoreApplication::setApplicationName("qimgv-test");
     settings = Settings::getInstance();
+    // "C", as on a build server, does not sort the numbers in names by their value.
+    QLocale::setDefault(QLocale::English);
+
+    // The application makes one of these before its window can appear, and loading the image plugins takes over a
+    // second after a reboot. Only the scan needs them. Checked here because writing the images below loads them
+    // as well, and nothing ever unloads them.
+    QStringList const pluginsBefore = loadedImagePlugins();
+    {
+        DirectoryManager dm;
+        QCOMPARE(loadedImagePlugins(), pluginsBefore);
+    }
+
     QVERIFY(dir.isValid());
     for(int i = 0; i < 12; i++)
         writeImage(QStringLiteral("img%1.png").arg(i, 2, 10, QLatin1Char('0')));
@@ -280,6 +297,132 @@ void Test_DirectoryManager::scanningFlagTracksTheListing() {
     QVERIFY(!blocking.isScanning());
     QVERIFY(blocking.setDirectoryRecursive(dir.path()));
     QVERIFY(!blocking.isScanning());
+}
+
+// Image formats come from Qt, everything else from whoever made the filter. An extension is literal text: a '+'
+// in it must not turn into a quantifier, nor must the dot before it match anything but a dot.
+void Test_DirectoryManager::listsTheFormatsItWasGiven() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QStringList const expected = {"b.PNG", "c.jfif", "d.mp4", "e.MP4", "f.c++", "g.two.dots.png"};
+    QStringList const ignored = {"h.pdf", "i.txt", "j.mp3", "k.ccc", "l.mp4.txt", "mp4", "m-mp4", "png"};
+    for(QString const &name : expected + ignored) {
+        QFile file(folder.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+    QVERIFY(QDir(folder.path()).mkdir("folder.png"));
+
+    FormatFilter const filter({"mp4", "c++"});
+    // Two copies, the way DirectoryManager shares it with a scan.
+    for(FormatFilter const &copy : {filter, filter}) {
+        std::vector<FSEntry> files, dirs;
+        scanDirectoryEntries(folder.path(), false, false, copy, files, dirs);
+        QStringList names;
+        for(FSEntry const &entry : files)
+            names << entry.name;
+        names.sort(Qt::CaseInsensitive);
+        QCOMPARE(names, expected);
+        QCOMPARE(dirs.size(), size_t(1));
+        QCOMPARE(dirs.front().name, QStringLiteral("folder.png"));
+    }
+}
+
+// What to list besides images is up to the settings, and a change of those has to reach a DirectoryManager that is
+// already there.
+void Test_DirectoryManager::followsThePlaybackSettings() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    for(char const *name : {"a.png", "b.mp4", "c.mp3"}) {
+        QFile file(folder.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+    DirectoryManager dm;
+    auto const listWith = [&](bool video, bool audio) {
+        settings->setVideoPlayback(video);
+        settings->setAudioPlayback(audio);
+        settings->sendChangeNotification();
+        dm.setDirectoryBlocking(folder.path());
+        QStringList names;
+        for(int i = 0; i < static_cast<int>(dm.fileCount()); i++)
+            names << dm.fileNameAt(i);
+        return names;
+    };
+    QCOMPARE(listWith(true, false), (QStringList{"a.png", "b.mp4"}));
+    QCOMPARE(listWith(false, true), (QStringList{"a.png", "c.mp3"}));
+    QCOMPARE(listWith(false, false), QStringList{"a.png"});
+    QCOMPARE(listWith(true, true), (QStringList{"a.png", "b.mp4", "c.mp3"}));
+}
+
+void Test_DirectoryManager::hasOneOrder_data() {
+    QTest::addColumn<SortingMode>("mode");
+    QTest::addColumn<bool>("sortFolders");
+    for(bool const sortFolders : {true, false}) {
+        char const *const folders = sortFolders ? "folders as well" : "folders by name";
+        QTest::addRow("name, %s", folders) << SORT_NAME << sortFolders;
+        QTest::addRow("name descending, %s", folders) << SORT_NAME_DESC << sortFolders;
+        QTest::addRow("size, %s", folders) << SORT_SIZE << sortFolders;
+        QTest::addRow("size descending, %s", folders) << SORT_SIZE_DESC << sortFolders;
+        QTest::addRow("time, %s", folders) << SORT_TIME << sortFolders;
+        QTest::addRow("time descending, %s", folders) << SORT_TIME_DESC << sortFolders;
+    }
+}
+
+// What is added or renamed while a folder is open comes up where it is once the folder is opened again, even if it has
+// the same date and size as the others.
+void Test_DirectoryManager::hasOneOrder() {
+    QFETCH(SortingMode, mode);
+    QFETCH(bool, sortFolders);
+    settings->setSortFolders(sortFolders);
+    auto const restore = qScopeGuard([] { settings->setSortFolders(true); });
+
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    auto const path = [&](QString const &name) { return folder.filePath(name); };
+    QDateTime const date = QDateTime::currentDateTime();
+    // A file and a folder
+    auto const add = [&](QString const &name) {
+        QFile file(path(name + ".png"));
+        return file.open(QIODevice::WriteOnly) && file.setFileTime(date, QFileDevice::FileModificationTime) &&
+               QDir(folder.path()).mkdir(name);
+    };
+    // More than 16: up to that, std::sort() happens to keep the order in which Windows lists them.
+    for(int i = 2; i <= 60; i += 2)
+        QVERIFY(add(QString::number(i)));
+    // But one is older and larger.
+    QFile other(path("30.png"));
+    QVERIFY(other.open(QIODevice::WriteOnly) && other.write("text") > 0 && other.flush());
+    QVERIFY(other.setFileTime(date.addDays(-1), QFileDevice::FileModificationTime));
+    other.close();
+    auto const open = [&](DirectoryManager &dm) {
+        dm.setSortingMode(mode);
+        return dm.setDirectoryBlocking(folder.path());
+    };
+    auto const list = [](DirectoryManager const &dm) {
+        QStringList names;
+        for(int i = 0; i < int(dm.dirCount()); i++)
+            names << dm.dirNameAt(i);
+        for(int i = 0; i < int(dm.fileCount()); i++)
+            names << dm.fileNameAt(i);
+        return names.join(' ');
+    };
+
+    DirectoryManager dm;
+    QVERIFY(open(dm));
+    for(QString const name : {"31", "7", "07"}) { // the last two are the same number
+        QVERIFY(add(name));
+        QVERIFY(dm.insertFileEntry(path(name + ".png")));
+        QVERIFY(dm.insertDirEntry(path(name)));
+    }
+    QVERIFY(QFile::rename(path("2.png"), path("45.png")) && QDir(folder.path()).rename("2", "45"));
+    dm.renameFileEntry(path("2.png"), "45.png");
+    dm.renameDirEntry(path("2"), "45");
+
+    DirectoryManager again;
+    QVERIFY(open(again));
+    QCOMPARE(list(dm), list(again));
+    QCOMPARE(dm.dirNameAt(0), QString(mode == SORT_NAME_DESC && sortFolders ? "60" : "4"));
+    if(mode != SORT_NAME && mode != SORT_NAME_DESC)
+        QCOMPARE(dm.fileNameAt(mode == SORT_TIME || mode == SORT_SIZE_DESC ? 0 : int(dm.fileCount()) - 1), "30.png");
 }
 
 QTEST_MAIN(Test_DirectoryManager)

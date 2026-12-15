@@ -9,7 +9,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(qimgv
-    VERSION 2.1.1
+    VERSION 2.1.2
     DESCRIPTION "Fast and configurable image viewer with optional video and audio playback"
     HOMEPAGE_URL "https://github.com/duckautomata/qimgv"
     LANGUAGES CXX)
@@ -19,6 +19,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(ProjectDefaults)
 include(CompilerWarnings)
 include(PkgConfigFixup)
+include(CMakeDependentOption)
 include(FeatureSummary)
 
 # ---------------------------------------------------------------------------
@@ -32,6 +33,17 @@ option(QIMGV_BUILD_TESTS   "Build the unit test suite"                 OFF)
 option(QIMGV_LTO           "Enable link-time optimization in Release"  ON)
 option(QIMGV_WERROR        "Treat compiler warnings as errors"         OFF)
 option(QIMGV_SANITIZE      "Build with ASan+UBSan (debug builds only)" OFF)
+# Windows with MinGW only. main.cpp then needs _crt_atexit(), which MinGW-w64 has
+# for msvcrt.dll since version 13; the one that comes with Qt's own installer is
+# older. And the launcher is linked statically, which does not go together with
+# the sanitizers.
+if(MINGW)
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(_crt_atexit corecrt_startup.h QIMGV_HAVE_CRT_ATEXIT)
+endif()
+cmake_dependent_option(QIMGV_LAUNCHER
+    "Put the application in qimgv.dll, loaded by a small qimgv.exe, for a faster first start" ON
+    "MINGW;QIMGV_HAVE_CRT_ATEXIT;NOT QIMGV_SANITIZE" OFF)
 
 # Backwards compatibility with the pre-fork option names, so existing
 # packaging scripts (AUR PKGBUILD, distro recipes) keep working.
@@ -105,6 +117,7 @@ add_feature_info("HQ scaling (OpenCV)"     QIMGV_OPENCV        "bicubic / biline
 add_feature_info("KDE blur"                QIMGV_KDE_BLUR      "translucent background under KWin")
 add_feature_info("Unit tests"              QIMGV_BUILD_TESTS   "ctest suite")
 add_feature_info("LTO"                     QIMGV_LTO           "link-time optimization")
+add_feature_info("Launcher (Windows)"      QIMGV_LAUNCHER      "qimgv.exe has the virus scanner check the DLLs in parallel")
 
 feature_summary(WHAT ENABLED_FEATURES DISABLED_FEATURES
                 INCLUDE_QUIET_PACKAGES

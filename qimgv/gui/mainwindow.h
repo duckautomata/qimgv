@@ -112,6 +112,7 @@ private:
     FullscreenInfoOverlayProxy *infoBarFullscreen;
     std::shared_ptr<InfoBarProxy> infoBarWindowed;
     FloatingMessageProxy *floatingMessage;
+    FloatingMessage *folderViewMessage = nullptr;
 
     PanelPosition panelPosition;
     CurrentInfo info;
@@ -132,7 +133,7 @@ private:
     void setupSaveOverlay();
     void setupChangelogWindow();
     void setupRenameOverlay();
-    void preShowResize(QSize sz);
+    bool preShowResize(QSize sz);
     void setInteractionEnabled(bool mode);
 
 private slots:

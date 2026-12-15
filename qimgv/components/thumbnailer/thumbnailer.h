@@ -22,6 +22,8 @@ private:
     QThreadPool *pool;
     void startThumbnailerThread(QString filePath, int size, bool crop, bool force);
     QMultiMap<QString, int> runningTasks;
+    // What was asked for again in the meantime because the file has changed: path, size, and whether to crop
+    QMap<std::pair<QString, int>, bool> outdatedTasks;
 
 private slots:
     void onTaskStart(QString filePath, int size);

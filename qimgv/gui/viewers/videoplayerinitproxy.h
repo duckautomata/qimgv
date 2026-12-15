@@ -69,9 +69,13 @@ private:
     QPixmap checkboard;
     bool mTransparencyGrid = false;
 
+    bool mLoopPlayback = true; // not during a slideshow, which may start before there is a player
+
+#if !defined(_WIN32) || QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
     // See the constructor: keeps the window's backing store texture-composited
     // from startup so loading the player later does not recreate the window.
     QOpenGLWidget *glBackingStorePin = nullptr;
+#endif
 
     VideoZoom *mZoom = nullptr;
 

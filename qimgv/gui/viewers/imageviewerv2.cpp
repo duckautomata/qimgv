@@ -694,8 +694,9 @@ void ImageViewerV2::wheelEvent(QWheelEvent *event) {
 
 void ImageViewerV2::showEvent(QShowEvent *event) {
     QGraphicsView::showEvent(event);
-    // ensure we are properly resized
-    qApp->processEvents();
+    // ensure we are properly resized. Input has to wait: this is often in the middle of opening a file, and a key
+    // press that opens another one would be done first, only for this one to take its place.
+    qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
     // reapply fitmode to fix viewport position
     if(imageFitMode == FIT_ORIGINAL)
         applyFitMode();

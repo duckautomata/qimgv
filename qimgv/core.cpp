@@ -40,15 +40,17 @@ Core::Core()
     initUpdateChecker();
 }
 
-// Opt-in, and off by default. Nothing here can delay startup: the request is
-// asynchronous and every failure is swallowed apart from a debug line, so being
-// offline or behind a proxy costs nothing and says nothing.
+// Opt-in, and off by default. The request is asynchronous and every failure is
+// swallowed apart from a debug line, so being offline or behind a proxy costs
+// nothing and says nothing. Starting it is not free, though: it loads the
+// network and TLS libraries, which held the window back by 30-80 ms, and after a
+// reboot by as long as a virus scanner takes to check them. So showGui() starts
+// it, once there is a window.
 void Core::initUpdateChecker() {
     connect(&updateChecker, &UpdateChecker::updateAvailable, this, [this](QVersionNumber version, QString url) {
         Q_UNUSED(url)
         mw->showMessage(tr("Update available: ") + version.toString() + tr(" — see Settings > About"), 5000);
     });
-    updateChecker.checkIfDue();
 }
 
 void Core::readSettings() {
@@ -58,13 +60,17 @@ void Core::readSettings() {
     bool showDirs = (settings->folderViewMode() == FV_EXT_FOLDERS);
     if(folderViewPresenter.showDirs() != showDirs)
         folderViewPresenter.setShowDirs(showDirs);
-    if(shuffle)
-        syncRandomizer();
 }
 
 void Core::showGui() {
-    if(mw && !mw->isVisible())
+    // Starting up processes events a few times, and the user closing the window can be one of them. It must not
+    // come back then.
+    if(closing)
+        return;
+    if(mw && !mw->isVisible()) {
         mw->showDefault();
+        QTimer::singleShot(1000, &updateChecker, &UpdateChecker::checkIfDue);
+    }
     // TODO: this is unreliable.
     // how to make it wait until a window is shown?
     qApp->processEvents();
@@ -83,8 +89,6 @@ void Core::attachModel(DirectoryModel *_model) {
     folderViewPresenter.setModel(model);
     bool showDirs = (settings->folderViewMode() == FV_EXT_FOLDERS);
     folderViewPresenter.setShowDirs(showDirs);
-    if(shuffle)
-        syncRandomizer();
 }
 
 void Core::initComponents() {
@@ -306,7 +310,7 @@ void Core::toggleShuffle() {
     if(shuffle) {
         mw->showMessage(tr("Shuffle mode: OFF"));
     } else {
-        syncRandomizer();
+        fileShuffle.reset();
         mw->showMessage(tr("Shuffle mode: ON"));
     }
     shuffle = !shuffle;
@@ -351,9 +355,10 @@ void Core::toggleSlideshow() {
 
 void Core::startSlideshow() {
     if(!slideshow) {
+        // First, as it opens a file if there is none, and that ends a slideshow.
+        enableDocumentView();
         slideshow = true;
         mw->setLoopPlayback(false);
-        enableDocumentView();
         startSlideshowTimer();
         updateInfoString();
     }
@@ -368,22 +373,26 @@ void Core::stopSlideshow() {
     }
 }
 
-void Core::onPlaybackFinished() {
-    if(slideshow) {
-        nextImageSlideshow();
-    }
-}
+// An end this soon after the file was opened means that it did not play.
+static constexpr qint64 kMinPlayback = 250; // ms
 
-// An end this soon after the file was opened is not a track that played: a file with no samples in it, such
-// as a WAV that is all header, ends at once every time. Such an end counts as a failure, so the continuous
-// modes skip it like one, and stop rather than spin through a folder of them for ever.
-static constexpr qint64 kMinAudioPlayback = 250; // ms
+void Core::onPlaybackFinished() {
+    if(!slideshow)
+        return;
+    // A video that cannot be played gets the time of a picture. With a folder of them it would spin otherwise.
+    if(playbackClock.isValid() && playbackClock.elapsed() < kMinPlayback)
+        slideshowTimer.start();
+    else
+        nextImageSlideshow();
+}
 
 void Core::onAudioPlaybackFinished(QString file) {
     // From a file that has been replaced since; nothing to do with the current one.
     if(file != state.currentFilePath)
         return;
-    if(audioClock.isValid() && audioClock.elapsed() < kMinAudioPlayback) {
+    // A file with no samples in it, such as a WAV that is all header, ends at once every time. Such an end counts as
+    // a failure, so the continuous modes skip it like one, and stop rather than spin through a folder of them for ever.
+    if(playbackClock.isValid() && playbackClock.elapsed() < kMinPlayback) {
         onAudioPlaybackFailed(file);
         return;
     }
@@ -505,7 +514,7 @@ QString Core::nextAudio(bool forward) {
 // history (an empty path) -- starts over rather than being reloaded.
 void Core::playAudio(QString const &path) {
     if(path.isEmpty() || path == state.currentFilePath) {
-        audioClock.start();
+        playbackClock.start();
         mw->restartAudio();
         return;
     }
@@ -523,12 +532,14 @@ void Core::forgetAudioFolder() {
     pendingAudio.clear();
 }
 
-void Core::syncRandomizer() {
-    if(model) {
-        randomizer.setCount(model->fileCount());
-        randomizer.shuffle();
-        randomizer.setCurrent(model->indexOfFile(state.currentFilePath));
-    }
+int Core::randomIndex(bool forward) {
+    QStringList const files = model->fileList();
+    QString file;
+    if(!forward)
+        file = fileShuffle.prev(files, state.currentFilePath, true);
+    if(file.isEmpty()) // also if nothing is open, or if there is only one
+        file = fileShuffle.next(files, state.currentFilePath);
+    return model->indexOfFile(file);
 }
 
 // Asked for when the panel opens, and again whenever the image changes while it
@@ -556,7 +567,8 @@ void Core::onModelLoaded() {
     // decoding it a second time.
     if(reattachCurrentImageOnLoad) {
         reattachCurrentImageOnLoad = false;
-        if(state.currentImg && !state.currentFilePath.isEmpty())
+        // Still that of the file before if this one could not be loaded.
+        if(state.currentImg && state.currentImg->filePath() == state.currentFilePath)
             model->updateImage(state.currentFilePath, state.currentImg);
         updateInfoString();
     }
@@ -573,8 +585,6 @@ void Core::onModelLoaded() {
     }
     thumbPanelPresenter.selectAndFocus(state.currentFilePath);
     folderViewPresenter.selectAndFocus(state.currentFilePath);
-    if(shuffle)
-        syncRandomizer();
     if(!deferredAudioEnd.isEmpty()) {
         QString const file = std::exchange(deferredAudioEnd, QString());
         deferredAudioFailed ? onAudioPlaybackFailed(file) : onAudioPlaybackFinished(file);
@@ -599,6 +609,7 @@ void Core::rotateRight() {
 }
 
 void Core::close() {
+    closing = true;
     mw->close();
 }
 
@@ -688,7 +699,7 @@ void Core::enableDocumentView() {
         return;
     mw->enableDocumentView();
     if(model && model->fileCount() && state.currentFilePath == "") {
-        auto selected = folderViewPresenter.selectedPaths().first();
+        auto selected = folderViewPresenter.selectedPaths().value(0);
         // if it is a directory - ignore and just open the first file
         if(model->containsFile(selected))
             loadPath(selected);
@@ -813,8 +824,10 @@ void Core::openFromClipboard() {
             }
         }
         // ------------------------------------------
-        if(success)
+        if(success) {
+            model->discardEdits(destPath);
             loadPath(destPath);
+        }
     }
 }
 
@@ -981,9 +994,11 @@ FileOpResult Core::removeFile(QString filePath, bool trash) {
 void Core::onFileRemoved(QString filePath, int index) {
     // no files left
     if(model->isEmpty()) {
-        mw->closeImage();
+        // First of all, as closing a track processes events, and the next file may come up in there already
         state.hasActiveImage = false;
         state.currentFilePath = "";
+        mw->hideSaveOverlay();
+        mw->closeImage();
     }
     // image mode && removed current file
     if(state.currentFilePath == filePath) {
@@ -998,18 +1013,26 @@ void Core::onFileRemoved(QString filePath, int index) {
     updateInfoString();
 }
 
-void Core::onFileRenamed(QString fromPath, int /*indexFrom*/, QString /*toPath*/, int indexTo) {
-    if(state.currentFilePath == fromPath) {
-        loadFileIndex(indexTo, true, settings->usePreloader());
-    }
+void Core::onFileRenamed(QString fromPath, int /*indexFrom*/, QString toPath, int indexTo) {
+    // It may have taken the place of the current file. The selection in the folder view is left to the user, as in
+    // playAudio(): if it was this file, it still is.
+    if(state.currentFilePath == fromPath || state.currentFilePath == toPath)
+        loadFileIndex(indexTo, true, settings->usePreloader(), mw->currentViewMode() != MODE_FOLDERVIEW);
+    else
+        updateInfoString(); // the current file may have another position now
 }
 
 void Core::onFileAdded(QString filePath) {
-    Q_UNUSED(filePath)
     // update file count
     updateInfoString();
-    if(model->fileCount() == 1 && state.currentFilePath == "")
+    if(model->fileCount() != 1 || state.currentFilePath != "")
+        return;
+    // The first one. The folder view only selects it, unless the user has selected one of the folders there: loading it
+    // would play it.
+    if(mw->currentViewMode() != MODE_FOLDERVIEW)
         loadFileIndex(0, false, settings->usePreloader());
+    else if(folderViewPresenter.selectedPaths().isEmpty())
+        folderViewPresenter.selectAndFocus(filePath);
 }
 
 // !! fixme
@@ -1078,7 +1101,7 @@ void Core::doInteractiveCopy(QString path, QString destDirectory, DialogResult &
     // SINGLE FILE COPY ===========================================================================
     if(!srcFi.isDir()) {
         FileOpResult result;
-        FileOperations::copyFileTo(path, destDirectory, overwriteFiles, result);
+        model->copyFileTo(path, destDirectory, overwriteFiles, result);
         if(result == FileOpResult::DESTINATION_FILE_EXISTS) {
             if(overwriteFiles.all) // skipping all
                 return;
@@ -1086,7 +1109,7 @@ void Core::doInteractiveCopy(QString path, QString destDirectory, DialogResult &
                                                    FILE_TO_FILE, true);
             if(!overwriteFiles || overwriteFiles.cancel)
                 return;
-            FileOperations::copyFileTo(path, destDirectory, true, result);
+            model->copyFileTo(path, destDirectory, true, result);
         }
         if(result != FileOpResult::SUCCESS && !(result == FileOpResult::DESTINATION_FILE_EXISTS && !overwriteFiles)) {
             mw->showError(FileOperations::decodeResult(result));
@@ -1330,10 +1353,11 @@ void Core::edit_template(bool save, QString action,
                          Args &&...as) {
     if(model->isEmpty())
         return;
+    auto const paths = currentSelection(); // what the question is about, even if it has gone by the time of the answer
     if(save && !mw->showConfirmation(action, tr("Perform action \"") + action + "\"? \n\n" +
                                                  tr("Changes will be saved immediately.")))
         return;
-    for(auto path : currentSelection()) {
+    for(auto const &path : paths) {
         auto img = getEditableImage(path);
         if(!img)
             continue;
@@ -1373,8 +1397,9 @@ void Core::crop(QRect rect) {
 void Core::cropAndSave(QRect rect) {
     if(mw->currentViewMode() == MODE_FOLDERVIEW)
         return;
+    QString const path = selectedPath(); // which can be another one once the result has been put on screen
     edit_template(false, tr("Crop"), {ImageLib::cropped}, rect);
-    saveFile(selectedPath());
+    saveFile(path);
     updateInfoString();
 }
 
@@ -1417,12 +1442,7 @@ void Core::discardEdits() {
     if(model->isEmpty())
         return;
 
-    std::shared_ptr<Image> img = model->getImage(selectedPath());
-    if(img && img->type() == STATIC) {
-        auto imgStatic = dynamic_cast<ImageStatic *>(img.get());
-        imgStatic->discardEditedImage();
-        model->updateImage(selectedPath(), img);
-    }
+    model->discardEdits(selectedPath());
     mw->hideSaveOverlay();
 }
 
@@ -1430,9 +1450,11 @@ void Core::discardEdits() {
 QString Core::selectedPath() {
     if(!model)
         return "";
-    else if(mw->currentViewMode() == MODE_FOLDERVIEW)
-        return folderViewPresenter.selectedPaths().last();
-    else
+    else if(mw->currentViewMode() == MODE_FOLDERVIEW) {
+        // Nothing is selected in an empty folder, nor in one that is still being read.
+        auto selected = folderViewPresenter.selectedPaths();
+        return selected.isEmpty() ? "" : selected.last();
+    } else
         return state.currentFilePath;
 }
 
@@ -1577,7 +1599,7 @@ void Core::reset() {
 // audio/x-vorbis+ogg to another), and an exact name check turned such files away.
 static bool isOpenable(QFileInfo const &fileInfo) {
     QByteArray const suffix = fileInfo.suffix().toLower().toUtf8();
-    if(!suffix.isEmpty() && settings->supportedFormats().contains(suffix))
+    if(!suffix.isEmpty() && settings->isSupportedFormat(suffix))
         return true;
     QMimeType const type = QMimeDatabase().mimeTypeForFile(fileInfo.absoluteFilePath());
     QStringList const supported = settings->supportedMimeTypes();
@@ -1594,15 +1616,18 @@ bool Core::loadPath(QString path) {
     stopSlideshow();
     deadAudio.clear();
     pendingAudio.clear();
-    state.delayModel = false;
-    QFileInfo fileInfo(path);
+    QFileInfo const fileInfo(path);
+    QString const filePath = fileInfo.absoluteFilePath();
     if(fileInfo.isDir()) {
+        state.delayModel = false;
         state.directoryPath = QDir(path).absolutePath();
-    } else if(fileInfo.isFile()) {
+    } else if(fileInfo.isFile() &&
+              // Not listed (yet): another folder, the command line, a drop.
+              (model->containsFile(filePath) || (isOpenable(fileInfo) && model->forceInsert(filePath)))) {
         state.directoryPath = fileInfo.absolutePath();
-        if(model->directoryPath() != state.directoryPath)
-            state.delayModel = true;
+        state.delayModel = model->directoryPath() != state.directoryPath;
     } else {
+        // With nothing changed, or the next file that can be opened would bring up the folder of this one.
         mw->showError(tr("Could not open path: ") + path);
         qDebug() << "Could not open path: " << path;
         return false;
@@ -1612,12 +1637,9 @@ bool Core::loadPath(QString path) {
 
     // load file / folderview
     if(fileInfo.isFile()) {
-        int index = model->indexOfFile(fileInfo.absoluteFilePath());
-        // Not listed (yet): another folder, the command line, a drop.
-        if(index == -1 && isOpenable(fileInfo) && model->forceInsert(fileInfo.absoluteFilePath()))
-            index = model->indexOfFile(fileInfo.absoluteFilePath());
         mw->enableDocumentView();
-        return loadFileIndex(index, false, settings->usePreloader());
+        // Not before, as that processes events: with a file less, the others have another place.
+        return loadFileIndex(model->indexOfFile(filePath), false, settings->usePreloader());
     } else {
         mw->enableFolderView();
         return true;
@@ -1645,8 +1667,10 @@ bool Core::loadFileIndex(int index, bool async, bool preload, bool followInFolde
     if(entry.path.isEmpty())
         return false;
     QString const previous = std::exchange(state.currentFilePath, entry.path);
+    slideshowTimer.stop(); // of the file before; what follows takes a while, and may process events
     model->unloadExcept(entry.path, preload);
-    model->load(entry.path, async);
+    // How long a slideshow stays here depends on what it is, so that has to be known.
+    model->load(entry.path, async && !slideshow);
     if(preload) {
         model->preload(model->nextOf(entry.path));
         model->preload(model->prevOf(entry.path));
@@ -1661,6 +1685,8 @@ bool Core::loadFileIndex(int index, bool async, bool preload, bool followInFolde
         folderViewBehind = true;
     }
     updateInfoString();
+    if(slideshow)
+        startSlideshowTimer();
     return true;
 }
 
@@ -1754,7 +1780,7 @@ void Core::nextImage() {
         return;
     }
     if(shuffle) {
-        loadFileIndex(randomizer.next(), true, false);
+        loadFileIndex(randomIndex(true), true, false);
         return;
     }
     int newIndex = model->indexOfFile(state.currentFilePath) + 1;
@@ -1796,7 +1822,7 @@ void Core::prevImage() {
         return;
     }
     if(shuffle) {
-        loadFileIndex(randomizer.prev(), true, false);
+        loadFileIndex(randomIndex(false), true, false);
         return;
     }
 
@@ -1820,7 +1846,7 @@ void Core::nextImageSlideshow() {
     if(model->isEmpty() || mw->currentViewMode() == MODE_FOLDERVIEW)
         return;
     if(shuffle) {
-        loadFileIndex(randomizer.next(), false, false);
+        loadFileIndex(randomIndex(true), false, false);
     } else {
         int newIndex = model->indexOfFile(state.currentFilePath) + 1;
         if(newIndex >= model->fileCount()) {
@@ -1834,16 +1860,14 @@ void Core::nextImageSlideshow() {
         }
         loadFileIndex(newIndex, false, true);
     }
-    startSlideshowTimer();
 }
 
 void Core::startSlideshowTimer() {
-    // start timer only for static images or single frame gifs
+    slideshowTimer.stop(); // it may run for this file already, see guiSetImage()
+    // start timer only for static images or single frame gifs, and for what could not be loaded
     // for proper gifs and video we get a playbackFinished() signal
     auto img = model->getImage(state.currentFilePath);
-    if(!img)
-        return;
-    if(img->type() == STATIC) {
+    if(!img || img->type() == STATIC) {
         slideshowTimer.start();
     } else if(img->type() == ANIMATED) {
         auto anim = dynamic_cast<ImageAnimated *>(img.get());
@@ -1876,8 +1900,14 @@ void Core::onLoadFailed(const QString &path) {
     mw->showMessage(tr("Load failed: ") + path);
     if(path == pendingAudio)
         pendingAudio.clear();
-    if(path == state.currentFilePath)
+    if(path == state.currentFilePath) {
+        // Its folder is listed all the same, or there would be no way on from here.
+        if(std::exchange(state.delayModel, false)) {
+            folderListingPending = true;
+            QTimer::singleShot(40, this, SLOT(modelDelayLoad()));
+        }
         mw->closeImage();
+    }
 }
 
 void Core::onModelItemReady(std::shared_ptr<Image> img, const QString &path) {
@@ -1937,6 +1967,8 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
         mw->showMessage(tr("Error: could not load image."));
         return;
     }
+    // Before it is shown, as something else can come up while the window is being resized for it.
+    img->isEdited() ? mw->showSaveOverlay() : mw->hideSaveOverlay();
     DocumentType type = img->type();
     if(type == STATIC) {
         mw->showImage(img->getPixmap());
@@ -1947,19 +1979,31 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
         auto video = dynamic_cast<Video *>(img.get());
         // workaround for mpv. If we play video while mainwindow is hidden we get black screen.
         // affects only initial startup (e.g. we open webm from file manager)
-        showGui();
-        mw->showVideo(video->filePath());
+        // Later it would do harm: showGui() processes events, and the next key press may open another file.
+        if(!mw->isVisible())
+            showGui();
+        if(!closing) {
+            mw->showVideo(video->filePath());
+            playbackClock.start(); // not before, as the first one has to wait for the player to load
+        }
     } else if(type == AUDIO) {
-        audioClock.start();
-        mw->showAudio(img->filePath());
+        // The window would otherwise wait for the player to load, which after a reboot takes a while.
+        if(!mw->isVisible())
+            showGui();
+        if(!closing) {
+            playbackClock.start();
+            mw->showAudio(img->filePath());
+        }
     }
     // Anything else on screen ends a run of unplayable audio; see onAudioPlaybackFailed().
     if(type != AUDIO)
         deadAudio.clear();
-    img->isEdited() ? mw->showSaveOverlay() : mw->hideSaveOverlay();
     // Only if someone is looking. This used to run exiv2 synchronously here,
     // on every image, open panel or not.
     requestFileInfo();
+    // It may have been given the time of a picture while it was still being copied. But it ends by itself.
+    if(slideshow && type != STATIC)
+        startSlideshowTimer();
 }
 
 void Core::updateInfoString() {

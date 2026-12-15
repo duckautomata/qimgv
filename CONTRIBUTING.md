@@ -87,8 +87,9 @@ Things that have bitten us before:
 There's a small ctest suite under `qimgv/tests/`. It's not comprehensive, and growing it is welcome —
 particularly for anything with tricky edge cases (format sniffing, index math, file operations).
 
-Tests run headless (`QT_QPA_PLATFORM=offscreen`). If a test needs an image plugin that may not be
-installed, `QSKIP` rather than fail — see `test_formatdetect.cpp` for the pattern.
+Tests run headless (`QT_QPA_PLATFORM=offscreen`); two on Windows use real windows, where nobody sees
+them. If a test needs an image plugin that may not be installed, `QSKIP` rather than fail — see
+`test_formatdetect.cpp` for the pattern.
 
 If you're fixing a bug, a test that fails before your fix and passes after is the most useful thing
 you can include.

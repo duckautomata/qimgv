@@ -18,9 +18,14 @@
 #define TAG "[DirectoryWatcher]"
 
 DirectoryWatcherPrivate::DirectoryWatcherPrivate(DirectoryWatcher *qq, WatcherWorker *w)
-    : q_ptr(qq), worker(w), workerThread(new QThread()) {}
+    : q_ptr(qq), worker(w), workerThread(new QThread()) {
+    worker->moveToThread(workerThread.data());
+    connect(workerThread.data(), &QThread::started, worker.data(), &WatcherWorker::run);
+}
 
 DirectoryWatcher::~DirectoryWatcher() {
+    stopObserving();
+    d_ptr->workerThread->wait();
     delete d_ptr;
     d_ptr = nullptr;
 }
@@ -47,6 +52,7 @@ DirectoryWatcher *DirectoryWatcher::newInstance() {
 void DirectoryWatcher::setWatchPath(const QString &path) {
     Q_D(DirectoryWatcher);
     d->currentDirectory = path;
+    d->worker->setPath(path);
 }
 
 QString DirectoryWatcher::watchPath() const {
@@ -57,7 +63,6 @@ QString DirectoryWatcher::watchPath() const {
 void DirectoryWatcher::observe() {
     Q_D(DirectoryWatcher);
     if(!isObserving()) {
-        // Reuse worker instance
         d->worker->setRunning(true);
         d->workerThread->start();
     }
@@ -67,6 +72,7 @@ void DirectoryWatcher::observe() {
 void DirectoryWatcher::stopObserving() {
     Q_D(DirectoryWatcher);
     d->worker->setRunning(false);
+    d->workerThread->quit(); // as soon as the worker has returned
 }
 
 bool DirectoryWatcher::isObserving() {
@@ -76,4 +82,5 @@ bool DirectoryWatcher::isObserving() {
 
 DirectoryWatcher::DirectoryWatcher(DirectoryWatcherPrivate *ptr) {
     d_ptr = ptr;
+    connect(d_ptr->workerThread.data(), &QThread::finished, this, &DirectoryWatcher::observingStopped);
 }

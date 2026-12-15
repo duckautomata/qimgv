@@ -1,3 +1,5 @@
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <sys/poll.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -8,33 +10,35 @@
 #include "linuxworker.h"
 
 #define TAG "[LinuxWatcherWorker]"
-#define TIMEOUT 300 // ms
+#define INOTIFY_EVENT_MASK IN_CREATE | IN_MODIFY | IN_DELETE | IN_MOVE
 
-LinuxWorker::LinuxWorker() : fd(-1) {}
+LinuxWorker::LinuxWorker() : stopEvent(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
 
-void LinuxWorker::setDescriptor(int desc) {
-    fd = desc;
+LinuxWorker::~LinuxWorker() {
+    close(stopEvent);
+}
+
+void LinuxWorker::setRunning(bool running) {
+    WatcherWorker::setRunning(running);
+    eventfd_t count;
+    running ? eventfd_read(stopEvent, &count) : eventfd_write(stopEvent, 1);
 }
 
 void LinuxWorker::run() {
-    emit started();
-    isRunning.storeRelaxed(true);
+    int const fd = inotify_init1(IN_CLOEXEC);
+    handleErrorCode(fd);
+    int const watch = inotify_add_watch(fd, path.toStdString().data(), INOTIFY_EVENT_MASK);
+    handleErrorCode(watch);
 
-    if(fd == -1) {
-        qDebug() << TAG << "File descriptor isn't set! Stopping";
-        emit finished();
-        return;
-    }
-
-    while(isRunning) {
+    while(isRunning && watch != -1) {
         int errorCode = 0;
         uint bytesAvailable = 0;
 
         // File descriptor event struct for polling service
-        pollfd pollDescriptor = {fd, POLLIN, 0};
+        pollfd pollDescriptors[] = {{fd, POLLIN, 0}, {stopEvent, POLLIN, 0}};
 
         // Freeze thread till next event
-        errorCode = poll(&pollDescriptor, 1, TIMEOUT);
+        errorCode = poll(pollDescriptors, 2, -1);
         handleErrorCode(errorCode);
 
         // Check how many bytes available
@@ -49,10 +53,13 @@ void LinuxWorker::run() {
         errorCode = read(fd, eventData, bytesAvailable);
         handleErrorCode(errorCode);
 
+        // Now, and not before reading them, so that it is enough for the last one as well
+        errorCode = poll(&pollDescriptors[1], 1, SETTLE_MS);
+        handleErrorCode(errorCode);
+
         emit fileEvent(new LinuxFsEvent(eventData, bytesAvailable));
     }
-
-    emit finished();
+    close(fd);
 }
 
 void LinuxWorker::handleErrorCode(int code) {

@@ -54,21 +54,17 @@ void ThumbnailStripProxy::setThumbnail(int pos, std::shared_ptr<Thumbnail> thumb
     }
 }
 
+// Remembered even when there is a strip, see FolderViewProxy::select().
 void ThumbnailStripProxy::select(QList<int> indices) {
-    if(thumbnailStrip) {
+    stateBuf.selection = indices;
+    if(thumbnailStrip)
         thumbnailStrip->select(indices);
-    } else {
-        stateBuf.selection = indices;
-    }
 }
 
 void ThumbnailStripProxy::select(int index) {
-    if(thumbnailStrip) {
+    stateBuf.selection = {index};
+    if(thumbnailStrip)
         thumbnailStrip->select(index);
-    } else {
-        stateBuf.selection.clear();
-        stateBuf.selection << index;
-    }
 }
 
 QList<int> ThumbnailStripProxy::selection() {
@@ -91,27 +87,28 @@ void ThumbnailStripProxy::focusOnSelection() {
     }
 }
 
+// Remembered even when there is a strip, as in select().
 void ThumbnailStripProxy::insertItem(int index) {
-    if(thumbnailStrip) {
-        thumbnailStrip->insertItem(index);
-    } else {
-        stateBuf.itemCount++;
+    stateBuf.itemCount++;
+    for(int i = 0; i < stateBuf.selection.count(); i++) {
+        if(stateBuf.selection[i] >= index)
+            stateBuf.selection[i]++;
     }
+    if(thumbnailStrip)
+        thumbnailStrip->insertItem(index);
 }
 
 void ThumbnailStripProxy::removeItem(int index) {
-    if(thumbnailStrip) {
-        thumbnailStrip->removeItem(index);
-    } else {
-        stateBuf.itemCount--;
-        stateBuf.selection.removeAll(index);
-        for(int i = 0; i < stateBuf.selection.count(); i++) {
-            if(stateBuf.selection[i] > index)
-                stateBuf.selection[i]--;
-        }
-        if(!stateBuf.selection.count())
-            stateBuf.selection << ((index >= stateBuf.itemCount) ? stateBuf.itemCount - 1 : index);
+    stateBuf.itemCount--;
+    stateBuf.selection.removeAll(index);
+    for(int i = 0; i < stateBuf.selection.count(); i++) {
+        if(stateBuf.selection[i] > index)
+            stateBuf.selection[i]--;
     }
+    if(!stateBuf.selection.count())
+        stateBuf.selection << ((index >= stateBuf.itemCount) ? stateBuf.itemCount - 1 : index);
+    if(thumbnailStrip)
+        thumbnailStrip->removeItem(index);
 }
 
 void ThumbnailStripProxy::reloadItem(int index) {

@@ -62,21 +62,18 @@ void FolderViewProxy::setThumbnail(int pos, std::shared_ptr<Thumbnail> thumb) {
     }
 }
 
+// Remembered even when there is a view: init() processes events while it fills it, and a folder listing that arrives
+// in there selects an item the view does not have yet. Once it does, init() selects again.
 void FolderViewProxy::select(QList<int> indices) {
-    if(folderView) {
+    stateBuf.selection = indices;
+    if(folderView)
         folderView->select(indices);
-    } else {
-        stateBuf.selection = indices;
-    }
 }
 
 void FolderViewProxy::select(int index) {
-    if(folderView) {
+    stateBuf.selection = {index};
+    if(folderView)
         folderView->select(index);
-    } else {
-        stateBuf.selection.clear();
-        stateBuf.selection << index;
-    }
 }
 
 QList<int> FolderViewProxy::selection() {
@@ -107,27 +104,28 @@ void FolderViewProxy::setDirectoryPath(QString path) {
     }
 }
 
+// Remembered even when there is a view, as in select().
 void FolderViewProxy::insertItem(int index) {
-    if(folderView) {
-        folderView->insertItem(index);
-    } else {
-        stateBuf.itemCount++;
+    stateBuf.itemCount++;
+    for(int i = 0; i < stateBuf.selection.count(); i++) {
+        if(stateBuf.selection[i] >= index)
+            stateBuf.selection[i]++;
     }
+    if(folderView)
+        folderView->insertItem(index);
 }
 
 void FolderViewProxy::removeItem(int index) {
-    if(folderView) {
-        folderView->removeItem(index);
-    } else {
-        stateBuf.itemCount--;
-        stateBuf.selection.removeAll(index);
-        for(int i = 0; i < stateBuf.selection.count(); i++) {
-            if(stateBuf.selection[i] > index)
-                stateBuf.selection[i]--;
-        }
-        if(!stateBuf.selection.count())
-            stateBuf.selection << ((index >= stateBuf.itemCount) ? stateBuf.itemCount - 1 : index);
+    stateBuf.itemCount--;
+    stateBuf.selection.removeAll(index);
+    for(int i = 0; i < stateBuf.selection.count(); i++) {
+        if(stateBuf.selection[i] > index)
+            stateBuf.selection[i]--;
     }
+    if(!stateBuf.selection.count())
+        stateBuf.selection << ((index >= stateBuf.itemCount) ? stateBuf.itemCount - 1 : index);
+    if(folderView)
+        folderView->removeItem(index);
 }
 
 void FolderViewProxy::reloadItem(int index) {

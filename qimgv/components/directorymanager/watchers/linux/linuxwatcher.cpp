@@ -1,12 +1,10 @@
+#include <QPointer>
 #include <QTimer>
 
 #include <sys/inotify.h>
 
 #include "linuxwatcher_p.h"
 #include "linuxworker.h"
-
-#define TAG "[LinuxDirectoryWatcher]"
-#define INOTIFY_EVENT_MASK IN_CREATE | IN_MODIFY | IN_DELETE | IN_MOVE
 
 /**
  * Time to wait for rename event. If event take time longer
@@ -18,9 +16,9 @@
 #define EVENT_MOVE_TIMEOUT 150   // ms
 #define EVENT_MODIFY_TIMEOUT 150 // ms
 
-LinuxWatcherPrivate::LinuxWatcherPrivate(LinuxWatcher *qq)
-    : DirectoryWatcherPrivate(qq, new LinuxWorker()), watcher(-1), watchObject(-1) {
-    watcher = inotify_init();
+LinuxWatcherPrivate::LinuxWatcherPrivate(LinuxWatcher *qq) : DirectoryWatcherPrivate(qq, new LinuxWorker()) {
+    connect(static_cast<LinuxWorker *>(worker.data()), &LinuxWorker::fileEvent, this,
+            &LinuxWatcherPrivate::dispatchFilesystemEvent);
 }
 
 int LinuxWatcherPrivate::indexOfWatcherEvent(uint cookie) const {
@@ -44,14 +42,17 @@ int LinuxWatcherPrivate::indexOfWatcherEvent(const QString &name) const {
 }
 
 void LinuxWatcherPrivate::dispatchFilesystemEvent(LinuxFsEvent *e) {
-    Q_Q(LinuxWatcher);
-
     uint dataOffset = 0;
     QScopedPointer<LinuxFsEvent> event(e);
 
-    while(dataOffset < event->dataSize()) {
+    // Whoever hears of an event may go on to another folder, and this watcher with it.
+    QPointer<LinuxWatcherPrivate> const self(this);
+    while(self && dataOffset < event->dataSize()) {
         inotify_event *notify_event = (inotify_event *)(event->data() + dataOffset);
         dataOffset += sizeof(inotify_event) + notify_event->len;
+        // About the folder itself, that it is gone for example. No name follows then.
+        if(notify_event->len == 0)
+            continue;
 
         int mask = notify_event->mask;
         QString name = notify_event->name;
@@ -129,70 +130,25 @@ void LinuxWatcherPrivate::handleMovedToEvent(const QString &name, uint cookie) {
 void LinuxWatcherPrivate::timerEvent(QTimerEvent *timerEvent) {
     Q_Q(LinuxWatcher);
 
+    // Stop timer anyway
+    killTimer(timerEvent->timerId());
+
     // Loop through waiting move events
     int lastIndex = watcherEvents.size() - 1;
     for(int i = lastIndex; i >= 0; --i) {
-        auto watcherEvent = watcherEvents.at(i);
-
-        if(watcherEvent->timerId() == timerEvent->timerId()) {
+        if(watcherEvents.at(i)->timerId() == timerEvent->timerId()) {
+            auto watcherEvent = watcherEvents.takeAt(i);
             int type = watcherEvent->type();
+            // Last of all, see dispatchFilesystemEvent()
             if(type == WatcherEvent::MovedFrom) {
                 // Rename event didn't happen so treat this event as remove event
                 emit q->fileDeleted(watcherEvent->name());
             } else if(type == WatcherEvent::Modify) {
                 emit q->fileModified(watcherEvent->name());
             }
-
-            watcherEvents.removeAt(i);
-            break;
+            return;
         }
     }
-
-    // Stop timer anyway
-    killTimer(timerEvent->timerId());
 }
 
-LinuxWatcher::LinuxWatcher() : DirectoryWatcher(new LinuxWatcherPrivate(this)) {
-    Q_D(LinuxWatcher);
-
-    connect(d->workerThread.data(), &QThread::started, d->worker.data(), &WatcherWorker::run);
-    d->worker.data()->moveToThread(d->workerThread.data());
-
-    auto linuxWorker = static_cast<LinuxWorker *>(d->worker.data());
-    linuxWorker->setDescriptor(d->watcher);
-
-    connect(linuxWorker, &LinuxWorker::fileEvent, d, &LinuxWatcherPrivate::dispatchFilesystemEvent);
-
-    // Here's no need to destroy thread and worker. They're will be removed automatically
-    connect(linuxWorker, &LinuxWorker::finished, d->workerThread.data(), &QThread::quit);
-
-    connect(linuxWorker, &LinuxWorker::started, this, &LinuxWatcher::observingStarted);
-    connect(linuxWorker, &LinuxWorker::finished, this, &LinuxWatcher::observingStopped);
-}
-
-LinuxWatcher::~LinuxWatcher() {
-    Q_D(LinuxWatcher);
-    int removeStatusCode = inotify_rm_watch(d->watcher, d->watchObject);
-    if(removeStatusCode != 0) {
-        qDebug() << TAG << "Cannot remove inotify watcher instance:" << strerror(errno);
-    }
-}
-
-void LinuxWatcher::setWatchPath(const QString &path) {
-    Q_D(LinuxWatcher);
-    DirectoryWatcher::setWatchPath(path);
-
-    // Subscribe for specified filesystem events
-    if(d->watchObject != -1) {
-        int status = inotify_rm_watch(d->watcher, d->watchObject);
-        if(status == -1) {
-            qDebug() << TAG << "Error:" << strerror(errno);
-        }
-    }
-
-    // Add new path to be watched by inotify
-    d->watchObject = inotify_add_watch(d->watcher, path.toStdString().data(), INOTIFY_EVENT_MASK);
-    if(d->watchObject == -1) {
-        qDebug() << TAG << "Error:" << strerror(errno);
-    }
-}
+LinuxWatcher::LinuxWatcher() : DirectoryWatcher(new LinuxWatcherPrivate(this)) {}

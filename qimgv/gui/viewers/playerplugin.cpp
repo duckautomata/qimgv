@@ -81,9 +81,9 @@ QFunctionPointer resolve(const char *symbol) {
 QString loadError() {
 #ifdef USE_MPV
     QLibrary const &lib = library();
-    // Loaded, so it lacks the symbol asked for: an older plugin next to a newer qimgv (only the exe copied
-    // over a portable install), or a stale one found first on Linux. Pointing at the search path instead
-    // would send the user looking for a file that is right there.
+    // Loaded, so it lacks the symbol asked for: an older plugin next to a newer qimgv (only some of the files
+    // copied over a portable install), or a stale one found first on Linux. Pointing at the search path
+    // instead would send the user looking for a file that is right there.
     if(lib.isLoaded()) {
         return QCoreApplication::translate("PlayerPlugin", "%1 is from another version of qimgv:\n%2\nReinstall qimgv.")
             .arg(fileName(), QFileInfo(lib.fileName()).absolutePath() + "/");

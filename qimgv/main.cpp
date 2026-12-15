@@ -23,6 +23,10 @@
 #include "macosapplication.h"
 #endif
 
+#ifdef QIMGV_LAUNCHER
+#include <corecrt_startup.h>
+#endif
+
 //------------------------------------------------------------------------------
 void saveSettings() {
     delete settings;
@@ -33,7 +37,13 @@ void saveSettings() {
 #endif
 }
 //------------------------------------------------------------------------------
-int main(int argc, char *argv[]) {
+#ifdef QIMGV_LAUNCHER
+// This is qimgv.dll then, and launcher.cpp looks up its main() by this name.
+extern "C" __declspec(dllexport) int qimgv_main(int argc, char *argv[])
+#else
+int main(int argc, char *argv[])
+#endif
+{
     // force some env variables
 
 #ifdef _WIN32
@@ -44,9 +54,10 @@ int main(int argc, char *argv[]) {
     // Put the CRT's narrow-string functions in UTF-8 mode. exiv2 >= 0.28 has
     // no wide-path API left, so DocumentInfo::loadExifTags() has to hand it a
     // narrow path -- and the CRT would otherwise decode that as the ANSI
-    // codepage and fail on any name outside it. Set before any thread starts;
-    // setlocale mutates process-global state. LC_CTYPE only, so LC_NUMERIC
-    // keeps the C locale and number parsing is unaffected.
+    // codepage and fail on any name outside it. Set before any thread starts that
+    // could use the CRT (the launcher's only call Windows itself); setlocale
+    // mutates process-global state. LC_CTYPE only, so LC_NUMERIC keeps the C
+    // locale and number parsing is unaffected.
     std::setlocale(LC_CTYPE, ".UTF8");
 #endif
 
@@ -56,8 +67,8 @@ int main(int argc, char *argv[]) {
     // and needs to be called in a thread-safe manner (e.g., on program
     // startup)". Metadata extraction runs on a worker, and DocumentInfo is
     // already built on the loader and thumbnailer pools, so two threads can
-    // reach the first XMP decode at once. Doing it here, before any thread
-    // exists, is the whole fix.
+    // reach the first XMP decode at once. Doing it here, before any thread that
+    // uses exiv2 exists, is the whole fix.
     //
     // Not theoretical: with four threads racing the first decode, a stress
     // harness saw 6 failures in 30 runs -- one segfault and five hangs, the
@@ -127,7 +138,13 @@ int main(int argc, char *argv[]) {
     actionManager = ActionManager::getInstance();
     shrRes = SharedResources::getInstance();
 
+#ifdef QIMGV_LAUNCHER
+    // atexit() means something else in a DLL: when Windows unloads it, after ending all other threads in
+    // whatever they were doing. This is the atexit() of a program.
+    _crt_atexit(saveSettings);
+#else
     atexit(saveSettings);
+#endif
 
     // parse args ------------------------------------------------------------------
     QCommandLineParser parser;
@@ -187,5 +204,9 @@ int main(int argc, char *argv[]) {
     qApp->processEvents();
 
     core.showGui();
+    // What ends exec() is closing the last window. If that has happened by now, it would run forever, with nothing
+    // on screen.
+    if(core.isClosing())
+        return 0;
     return a.exec();
 }

@@ -83,8 +83,14 @@ QSize ViewerWidget::sourceSize() {
         return QSize(0, 0);
 }
 
+int ViewerWidget::showCount() const {
+    return mShowCount;
+}
+
 // hide videoPlayer, show imageViewer
-void ViewerWidget::enableImageViewer() {
+// False if something newer has come up: ImageViewerV2::showEvent() processes events.
+bool ViewerWidget::enableImageViewer() {
+    int const current = ++mShowCount;
     if(currentWidget != IMAGEVIEWER) {
         disableVideoPlayer();
         disableAudioView();
@@ -95,13 +101,15 @@ void ViewerWidget::enableImageViewer() {
                 &VideoControlsProxyWrapper::setPlaybackPosition);
         connect(imageViewer.get(), &ImageViewerV2::animationPaused, videoControls,
                 &VideoControlsProxyWrapper::onPlaybackPaused);
+        currentWidget = IMAGEVIEWER; // before it is shown, for whatever comes up in there to hide it again
         imageViewer->show();
-        currentWidget = IMAGEVIEWER;
     }
+    return current == mShowCount;
 }
 
 // hide imageViewer, show videoPlayer
 void ViewerWidget::enableVideoPlayer() {
+    mShowCount++;
     if(currentWidget != VIDEOPLAYER) {
         disableImageViewer();
         disableAudioView();
@@ -182,6 +190,7 @@ AudioView *ViewerWidget::audio() {
 }
 
 void ViewerWidget::enableAudioView() {
+    mShowCount++;
     if(currentWidget != AUDIOPLAYER) {
         disableImageViewer();
         disableVideoPlayer();
@@ -341,7 +350,8 @@ bool ViewerWidget::showImage(std::unique_ptr<QPixmap> pixmap) {
         return false;
     stopPlayback();
     videoControls->hide();
-    enableImageViewer();
+    if(!enableImageViewer())
+        return false;
     imageViewer->showImage(std::move(pixmap));
     hideCursorTimed(false);
     return true;
@@ -351,7 +361,8 @@ bool ViewerWidget::showAnimation(std::shared_ptr<QMovie> movie) {
     if(!movie)
         return false;
     stopPlayback();
-    enableImageViewer();
+    if(!enableImageViewer())
+        return false;
     imageViewer->showAnimation(movie);
     hideCursorTimed(false);
     return true;
@@ -442,6 +453,7 @@ void ViewerWidget::onScalingFinished(std::unique_ptr<QPixmap> scaled) {
 }
 
 void ViewerWidget::closeImage() {
+    mShowCount++;
     imageViewer->closeImage();
     videoPlayer->stop();
     // An emptied audio view is still a card full of controls that look live; with nothing open, the empty

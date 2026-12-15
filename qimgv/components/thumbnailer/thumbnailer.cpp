@@ -30,6 +30,8 @@ std::shared_ptr<Thumbnail> Thumbnailer::getThumbnail(QString filePath, int size)
 void Thumbnailer::getThumbnailAsync(QString path, int size, bool crop, bool force) {
     if(!runningTasks.contains(path, size))
         startThumbnailerThread(path, size, crop, force);
+    else if(force)
+        outdatedTasks.insert({path, size}, crop);
 }
 
 void Thumbnailer::startThumbnailerThread(QString filePath, int size, bool crop, bool force) {
@@ -46,6 +48,11 @@ void Thumbnailer::onTaskStart(QString filePath, int size) {
 }
 
 void Thumbnailer::onTaskEnd(std::shared_ptr<Thumbnail> thumbnail, QString filePath) {
-    runningTasks.remove(filePath, thumbnail->size());
-    emit thumbnailReady(thumbnail, filePath);
+    int const size = thumbnail->size();
+    runningTasks.remove(filePath, size);
+    // Who has got one would not ask again if the next one is called off.
+    if(outdatedTasks.contains({filePath, size}))
+        startThumbnailerThread(filePath, size, outdatedTasks.take({filePath, size}), true);
+    else
+        emit thumbnailReady(thumbnail, filePath);
 }

@@ -31,6 +31,7 @@ class ThumbnailView : public QGraphicsView, public IDirectoryView {
     Q_INTERFACES(IDirectoryView)
 public:
     ThumbnailView(Qt::Orientation orient, QWidget *parent = nullptr);
+    ~ThumbnailView() override;
     virtual void setDirectoryPath(QString path) override;
     void select(QList<int>) override;
     void select(int) override;

@@ -7,6 +7,7 @@
 //     from detection even when the thumbnail comes from the cache
 //   - a cached thumbnail made from a cover file next to the track goes when
 //     that file changes, goes, or loses out to a better one
+//   - a thumbnail is made again if the file changes while that is going on
 //   - the I-key panel shows File / Audio / Tags / Picture and nothing from
 //     exiv2, and no more tag rows than it can build quickly
 #include <QtTest>
@@ -21,7 +22,7 @@
 #include "components/audiometa/audiometadata.h"
 #include "components/cache/thumbnailcache.h"
 #include "components/fileinfo/fileinfoextractor.h"
-#include "components/thumbnailer/thumbnailerrunnable.h"
+#include "components/thumbnailer/thumbnailer.h"
 #include "settings.h"
 #include "sourcecontainers/documentinfo.h"
 
@@ -39,6 +40,7 @@ private slots:
     void cachedOnlyWhenLarger();
     void cachedSidecarCoverFollowsTheFile();
     void cachedSidecarCoverUnicodeName();
+    void madeAgainIfTheFileChanges();
     void fileInfoAudio_data();
     void fileInfoAudio();
     void fileInfoSectionTitles();
@@ -489,6 +491,27 @@ void Test_AudioThumbs::cachedSidecarCoverUnicodeName() {
     cached->fill(Qt::yellow);
     cache.saveThumbnail(cached.get(), id);
     QVERIFY(sameColor(centre(ThumbnailerRunnable::generate(&cache, track, size, false, false)), QColor(Qt::yellow)));
+}
+
+// Asking for it again while it was being made was of no use, so the old one stayed.
+void Test_AudioThumbs::madeAgainIfTheFileChanges() {
+    QTemporaryDir dir;
+    QString const path = dir.filePath("picture.png");
+    QVERIFY(saveSolidCover(path, kRed, 300));
+    std::shared_ptr<Thumbnail> const old = Thumbnailer::getThumbnail(path, 100);
+    Thumbnailer thumbnailer;
+    QColor shown;
+    connect(&thumbnailer, &Thumbnailer::thumbnailReady, this,
+            [&](std::shared_ptr<Thumbnail> const &thumbnail) { shown = centre(thumbnail); });
+
+    // In place of a file that takes long enough, such as a video
+    QVERIFY(QMetaObject::invokeMethod(&thumbnailer, "onTaskStart", Q_ARG(QString, path), Q_ARG(int, 100)));
+    QVERIFY(saveSolidCover(path, kGreen, 300));
+    thumbnailer.getThumbnailAsync(path, 100, false, true);
+    QVERIFY(QMetaObject::invokeMethod(&thumbnailer, "onTaskEnd", Q_ARG(std::shared_ptr<Thumbnail>, old),
+                                      Q_ARG(QString, path)));
+    QVERIFY(!shown.isValid());
+    QTRY_VERIFY2(sameColor(shown, kGreen), qPrintable(describe(shown)));
 }
 
 void Test_AudioThumbs::fileInfoAudio_data() {

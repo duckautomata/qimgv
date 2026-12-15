@@ -1,6 +1,8 @@
 #include "thumbnailview.h"
 
+#include <QScopedValueRollback>
 #include <QSet>
+#include <utility>
 
 ThumbnailView::ThumbnailView(Qt::Orientation _orientation, QWidget *parent)
     : QGraphicsView(parent), blockThumbnailLoading(false), mDrawScrollbarIndicator(true), lastScrollFrameTime(0),
@@ -41,6 +43,15 @@ ThumbnailView::ThumbnailView(Qt::Orientation _orientation, QWidget *parent)
     connect(verticalScrollBar(), &QScrollBar::valueChanged, [this]() { loadVisibleThumbnails(); });
     if(qApp->platformName() == "wayland")
         wayland = true;
+}
+
+// Members go in reverse order, so the list of thumbnails would be gone before the scene takes itself out of this view.
+// That sets the scroll bars back to 0, and their valueChanged() has loadVisibleThumbnails() go through the list that
+// is no longer there. On macOS, where small freed blocks read as zeros, that crashed whenever a view was destroyed
+// while it was visible and scrolled. So nothing is loaded any more, and the scene goes first.
+ThumbnailView::~ThumbnailView() {
+    blockThumbnailLoading = true;
+    setScene(nullptr);
 }
 
 Qt::Orientation ThumbnailView::orientation() {
@@ -139,6 +150,9 @@ void ThumbnailView::select(int index) {
     if(!checkRange(index))
         index = 0;
     this->select(QList<int>() << index);
+    // From now on, a range begins here, even if Shift is held already.
+    if(rangeSelection || rangeSelectionSnapshot.count())
+        rangeSelectionSnapshot = mSelection;
 }
 
 void ThumbnailView::deselect(int index) {
@@ -218,15 +232,18 @@ void ThumbnailView::showEvent(QShowEvent *event) {
 // keypress can no longer start a second rebuild from inside this one. And if a
 // re-entrant call arrives anyway -- a queued signal, a file watcher event -- it
 // is recorded rather than run, and applied once the outer call has unwound.
+//
+// Single files come and go in there as well. As long as the list still has to be
+// rebuilt, all that insertItem() and removeItem() change is its future length.
 void ThumbnailView::populate(int newCount) {
-    if(populating) {
-        pendingPopulateCount = newCount;
+    pendingPopulateCount = newCount;
+    if(populating)
         return;
-    }
     populating = true;
 
     // wait for possible queued layout events before removing items
     qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
+    newCount = std::exchange(pendingPopulateCount, -1);
 
     clearSelection();
     // reset
@@ -291,19 +308,30 @@ void ThumbnailView::populate(int newCount) {
     loadVisibleThumbnails();
 
     populating = false;
-    if(pendingPopulateCount >= 0) {
-        int const pending = pendingPopulateCount;
-        pendingPopulateCount = -1;
-        populate(pending);
-    }
+    if(pendingPopulateCount >= 0)
+        populate(pendingPopulateCount);
 }
 
 void ThumbnailView::addItem() {
     insertItem(thumbnails.count());
 }
 
+// After an item has been added or removed
+static void shift(QList<int> &indices, int from, int by) {
+    for(int &index : indices) {
+        if(index >= from)
+            index += by;
+    }
+}
+
 // insert at index
 void ThumbnailView::insertItem(int index) {
+    if(pendingPopulateCount >= 0) { // see populate()
+        pendingPopulateCount++;
+        return;
+    }
+    if(index < 0 || index > itemCount())
+        return;
     ThumbnailWidget *widget = createThumbnailWidget();
     thumbnails.insert(index, widget);
     reindexFrom(index);
@@ -312,10 +340,8 @@ void ThumbnailView::insertItem(int index) {
     fitSceneToContents();
 
     auto newSelection = mSelection;
-    for(int i = 0; i < newSelection.count(); i++) {
-        if(index <= newSelection[i])
-            newSelection[i]++;
-    }
+    shift(newSelection, index, 1);
+    shift(rangeSelectionSnapshot, index, 1);
     select(newSelection);
 
     updateScrollbarIndicator();
@@ -331,7 +357,14 @@ void ThumbnailView::reindexFrom(int start) {
 }
 
 void ThumbnailView::removeItem(int index) {
+    if(pendingPopulateCount >= 0) { // see populate()
+        pendingPopulateCount = qMax(0, pendingPopulateCount - 1);
+        return;
+    }
     if(checkRange(index)) {
+        // Asks for no thumbnails before the layout has moved up the others. Nor before insertItem() has been called, if
+        // it is being renamed: until then they are not at the same index here and in the folder.
+        QScopedValueRollback const block(blockThumbnailLoading, true);
         auto newSelection = mSelection;
         clearSelection();
         removeItemFromLayout(index);
@@ -339,15 +372,19 @@ void ThumbnailView::removeItem(int index) {
         reindexFrom(index);
         fitSceneToContents();
         newSelection.removeAll(index);
-        for(int i = 0; i < newSelection.count(); i++) {
-            if(newSelection[i] >= index)
-                newSelection[i]--;
-        }
+        shift(newSelection, index, -1);
         if(!newSelection.count() && itemCount())
             newSelection << ((index >= itemCount()) ? itemCount() - 1 : index);
+        // A range that began here goes on from what is selected now.
+        if(rangeSelectionSnapshot.endsWith(index)) {
+            rangeSelectionSnapshot = newSelection;
+        } else {
+            rangeSelectionSnapshot.removeAll(index);
+            shift(rangeSelectionSnapshot, index, -1);
+        }
         select(newSelection);
         updateScrollbarIndicator();
-        loadVisibleThumbnails();
+        loadVisibleThumbnailsDelayed();
     }
 }
 
@@ -359,6 +396,8 @@ void ThumbnailView::reloadItem(int index) {
         thumb->unsetThumbnail();
     emit thumbnailsRequested(QList<int>() << index, static_cast<int>(qApp->devicePixelRatio() * mThumbnailSize),
                              mCropThumbnails, true);
+    // That takes the place of what was asked for before, so ask again for what is still missing.
+    loadVisibleThumbnailsDelayed();
 }
 
 void ThumbnailView::setDragHover(int /*index*/) {}

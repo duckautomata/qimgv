@@ -16,21 +16,14 @@ QString AudioShuffle::next(QStringList const &pool, QString const &current) {
             }
         }
     }
-    QString pick = takeUnplayed();
-    if(pick.isEmpty()) {
-        // `current` counts as played in the new round, so it cannot come straight back.
-        mPlayedThisRound = {current};
-        mUnplayed = mPool;
-        pick = takeUnplayed();
-    }
-    // Still nothing: `current` is the only track there is.
-    if(pick.isEmpty())
+    QString const track = pick(current);
+    if(track.isEmpty())
         return current;
-    append(pick);
-    return pick;
+    append(track);
+    return track;
 }
 
-QString AudioShuffle::prev(QStringList const &pool, QString const &current) {
+QString AudioShuffle::prev(QStringList const &pool, QString const &current, bool endless) {
     if(pool.isEmpty() || current.isEmpty())
         return {};
     syncPool(pool);
@@ -41,7 +34,13 @@ QString AudioShuffle::prev(QStringList const &pool, QString const &current) {
             return mHistory.at(i);
         }
     }
-    return {};
+    QString const track = endless ? pick(current) : QString();
+    if(!track.isEmpty()) {
+        mHistory.insert(mCursor, track); // right before `current`, and under the cursor
+        if(mHistory.size() > kMaxHistory)
+            mHistory.removeLast();
+    }
+    return track;
 }
 
 void AudioShuffle::reset() {
@@ -86,6 +85,17 @@ void AudioShuffle::append(QString const &path) {
 // between have gone is passed over too.
 bool AudioShuffle::canStepTo(QString const &path, QString const &current) const {
     return path != current && mPoolSet.contains(path);
+}
+
+// One that has not been played in this round, or the first of the next round. Empty if `current` is the only one.
+QString AudioShuffle::pick(QString const &current) {
+    QString const track = takeUnplayed();
+    if(!track.isEmpty())
+        return track;
+    // `current` counts as played in the new round, so it cannot come straight back.
+    mPlayedThisRound = {current};
+    mUnplayed = mPool;
+    return takeUnplayed();
 }
 
 // Swap-and-pop keeps each draw O(1). Throwing away an already-played entry and drawing again is still uniform

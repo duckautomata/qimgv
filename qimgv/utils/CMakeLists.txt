@@ -6,7 +6,6 @@ target_sources(qimgv PRIVATE
     imagefactory.cpp
     imagelib.cpp
     inputmap.cpp
-    randomizer.cpp
     audioshuffle.cpp
     audionavigation.cpp
     script.cpp

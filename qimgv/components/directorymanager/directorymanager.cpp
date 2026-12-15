@@ -3,7 +3,6 @@
 namespace fs = std::filesystem;
 
 DirectoryManager::DirectoryManager() : watcher(nullptr), mSortingMode(SORT_NAME) {
-    regex.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
     collator.setNumericMode(true);
 
     readSettings();
@@ -26,36 +25,31 @@ typename std::vector<T>::iterator insert_sorted(std::vector<T> &vec, T const &it
     return vec.insert(std::upper_bound(vec.begin(), vec.end(), item, pred), item);
 }
 
+// No order may leave two entries equal, as the collator does with "1" and "01": one that is added while the folder is
+// open could then come up in another place than after opening the folder again.
 bool DirectoryManager::path_entry_compare(const FSEntry &e1, const FSEntry &e2) const {
-    return collator.compare(e1.path, e2.path) < 0;
+    int const order = collator.compare(e1.path, e2.path);
+    return order ? order < 0 : e1.path < e2.path;
 };
 
 bool DirectoryManager::path_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const {
-    return collator.compare(e1.path, e2.path) > 0;
-};
-
-bool DirectoryManager::name_entry_compare(const FSEntry &e1, const FSEntry &e2) const {
-    return collator.compare(e1.name, e2.name) < 0;
-};
-
-bool DirectoryManager::name_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const {
-    return collator.compare(e1.name, e2.name) > 0;
+    return path_entry_compare(e2, e1);
 };
 
 bool DirectoryManager::date_entry_compare(const FSEntry &e1, const FSEntry &e2) const {
-    return e1.modifyTime < e2.modifyTime;
+    return e1.modifyTime == e2.modifyTime ? path_entry_compare(e1, e2) : e1.modifyTime < e2.modifyTime;
 }
 
 bool DirectoryManager::date_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const {
-    return e1.modifyTime > e2.modifyTime;
+    return e1.modifyTime == e2.modifyTime ? path_entry_compare(e1, e2) : e1.modifyTime > e2.modifyTime;
 }
 
 bool DirectoryManager::size_entry_compare(const FSEntry &e1, const FSEntry &e2) const {
-    return e1.size < e2.size;
+    return e1.size == e2.size ? path_entry_compare(e1, e2) : e1.size < e2.size;
 }
 
 bool DirectoryManager::size_entry_compare_reverse(const FSEntry &e1, const FSEntry &e2) const {
-    return e1.size > e2.size;
+    return e1.size == e2.size ? path_entry_compare(e1, e2) : e1.size > e2.size;
 }
 
 CompareFunction DirectoryManager::compareFunction() {
@@ -73,22 +67,24 @@ CompareFunction DirectoryManager::compareFunction() {
     return cmpFn;
 }
 
+CompareFunction DirectoryManager::dirCompareFunction() {
+    return settings->sortFolders() ? compareFunction() : &DirectoryManager::path_entry_compare;
+}
+
 void DirectoryManager::startFileWatcher(QString directoryPath) {
     if(directoryPath == "")
         return;
-    if(!watcher)
-        watcher = DirectoryWatcher::newInstance();
+    stopFileWatcher();
+    watcher = DirectoryWatcher::newInstance();
+    watcher->setParent(this); // which has to outlive its watchers, see below
 
-    connect(watcher, &DirectoryWatcher::fileCreated, this, &DirectoryManager::onFileAddedExternal,
-            Qt::UniqueConnection);
-    connect(watcher, &DirectoryWatcher::fileDeleted, this, &DirectoryManager::onFileRemovedExternal,
-            Qt::UniqueConnection);
-    connect(watcher, &DirectoryWatcher::fileModified, this, &DirectoryManager::onFileModifiedExternal,
-            Qt::UniqueConnection);
-    connect(watcher, &DirectoryWatcher::fileRenamed, this, &DirectoryManager::onFileRenamedExternal,
-            Qt::UniqueConnection);
+    connect(watcher, &DirectoryWatcher::fileCreated, this, &DirectoryManager::onFileAddedExternal);
+    connect(watcher, &DirectoryWatcher::fileDeleted, this, &DirectoryManager::onFileRemovedExternal);
+    connect(watcher, &DirectoryWatcher::fileModified, this, &DirectoryManager::onFileModifiedExternal);
+    connect(watcher, &DirectoryWatcher::fileRenamed, this, &DirectoryManager::onFileRenamedExternal);
 
-    watcher->setWatchPath(directoryPath);
+    // With a slash at the end, so that a name can follow. The root of a drive, "E:/", has one already.
+    watcher->setWatchPath(directoryPath.endsWith('/') ? directoryPath : directoryPath + '/');
     watcher->observe();
 }
 
@@ -96,12 +92,11 @@ void DirectoryManager::stopFileWatcher() {
     if(!watcher)
         return;
 
+    disconnect(watcher, nullptr, this, nullptr);
+    // It can take a moment to end. Nothing waits for that, unless this manager goes as well.
+    connect(watcher, &DirectoryWatcher::observingStopped, watcher, &QObject::deleteLater);
     watcher->stopObserving();
-
-    disconnect(watcher, &DirectoryWatcher::fileCreated, this, &DirectoryManager::onFileAddedExternal);
-    disconnect(watcher, &DirectoryWatcher::fileDeleted, this, &DirectoryManager::onFileRemovedExternal);
-    disconnect(watcher, &DirectoryWatcher::fileModified, this, &DirectoryManager::onFileModifiedExternal);
-    disconnect(watcher, &DirectoryWatcher::fileRenamed, this, &DirectoryManager::onFileRenamedExternal);
+    watcher = nullptr;
 }
 
 // ##############################################################
@@ -109,7 +104,7 @@ void DirectoryManager::stopFileWatcher() {
 // ##############################################################
 
 void DirectoryManager::readSettings() {
-    regex.setPattern(settings->supportedFormatsRegex());
+    formatFilter = FormatFilter(settings->supportedMediaFormats());
 }
 
 bool DirectoryManager::setDirectory(QString dirPath) {
@@ -132,10 +127,9 @@ bool DirectoryManager::setDirectory(QString dirPath) {
     mListSource = SOURCE_DIRECTORY;
     mDirectoryPath = dirPath;
 
-    // Stop watching the previous directory before the scan begins. The watcher
-    // is only re-pointed when the result lands, and its slots resolve a bare
-    // file name against watchPath() at delivery time -- so anything it reported
-    // while the scan was in flight would be attributed to the new directory.
+    // Stop watching the previous directory before the scan begins: from here on
+    // the lists are those of the new one, and nothing that happens in the
+    // previous one has a place in them.
     stopFileWatcher();
 
     // Only the checks above are synchronous, so a path that does not exist or
@@ -168,8 +162,8 @@ bool DirectoryManager::setDirectoryRecursive(QString dirPath) {
     auto result = std::make_shared<DirectoryScanResult>();
     result->path = dirPath;
     result->generation = ++scanGeneration;
-    scanDirectoryEntries(dirPath, true, settings->showHiddenFiles(), regex, result->files, result->dirs);
-    onScanFinished(result);
+    scanDirectoryEntries(dirPath, true, settings->showHiddenFiles(), formatFilter, result->files, result->dirs);
+    applyScan(*result);
     return true;
 }
 
@@ -300,23 +294,18 @@ QDateTime DirectoryManager::lastModified(QString filePath) const {
 
 // TODO: what about symlinks?
 inline bool DirectoryManager::isSupportedFile(QString path) const {
-    return (isFile(path) && regex.match(path).hasMatch());
+    return (isFile(path) && formatFilter.regex().match(path).hasMatch());
 }
 
+// Neither is what cannot be looked at, like a link that leads in a circle.
 bool DirectoryManager::isFile(QString path) const {
-    if(!std::filesystem::exists(toStdString(path)))
-        return false;
-    if(!std::filesystem::is_regular_file(toStdString(path)))
-        return false;
-    return true;
+    std::error_code error;
+    return std::filesystem::is_regular_file(toStdString(path), error);
 }
 
 bool DirectoryManager::isDir(QString path) const {
-    if(!std::filesystem::exists(toStdString(path)))
-        return false;
-    if(!std::filesystem::is_directory(toStdString(path)))
-        return false;
-    return true;
+    std::error_code error;
+    return std::filesystem::is_directory(toStdString(path), error);
 }
 
 bool DirectoryManager::isEmpty() const {
@@ -342,14 +331,15 @@ bool DirectoryManager::setDirectoryBlocking(QString dirPath) {
     if(!dir.isReadable())
         return false;
 
+    stopFileWatcher();
     mListSource = SOURCE_DIRECTORY;
     mDirectoryPath = dirPath;
 
     auto result = std::make_shared<DirectoryScanResult>();
     result->path = dirPath;
     result->generation = ++scanGeneration;
-    scanDirectoryEntries(dirPath, false, settings->showHiddenFiles(), regex, result->files, result->dirs);
-    onScanFinished(result);
+    scanDirectoryEntries(dirPath, false, settings->showHiddenFiles(), formatFilter, result->files, result->dirs);
+    applyScan(*result);
     return true;
 }
 
@@ -369,9 +359,9 @@ void DirectoryManager::startScan(QString const &directoryPath, bool recursive) {
     invalidateFileIndexCache();
 
     // Everything the worker needs is copied here, on the GUI thread: reading
-    // settings or the regex from the worker would race readSettings().
-    auto *runnable =
-        new DirectoryScannerRunnable(directoryPath, recursive, settings->showHiddenFiles(), regex, ++scanGeneration);
+    // settings or formatFilter from the worker would race readSettings().
+    auto *runnable = new DirectoryScannerRunnable(directoryPath, recursive, settings->showHiddenFiles(), formatFilter,
+                                                  ++scanGeneration);
     runnable->setAutoDelete(true);
     scanPending = true;
     connect(runnable, &DirectoryScannerRunnable::finished, this, &DirectoryManager::onScanFinished,
@@ -383,10 +373,19 @@ void DirectoryManager::onScanFinished(std::shared_ptr<DirectoryScanResult> resul
     if(!result || result->generation != scanGeneration)
         return; // a directory the user has already navigated away from; the scan
                 // that superseded it is still pending, so leave the flag alone
+    applyScan(*result);
+    // Only now that the listing is announced: the views process events while
+    // they fill, and a change to a list they do not have yet would not fit. And
+    // only if nobody who heard of it has gone on to another directory since.
+    if(result->generation == scanGeneration)
+        startFileWatcher(result->path);
+}
+
+void DirectoryManager::applyScan(DirectoryScanResult &result) {
     scanPending = false;
 
-    fileEntryVec = std::move(result->files);
-    dirEntryVec = std::move(result->dirs);
+    fileEntryVec = std::move(result.files);
+    dirEntryVec = std::move(result.dirs);
     invalidateFileIndexCache();
     invalidateDirIndexCache();
 
@@ -394,18 +393,12 @@ void DirectoryManager::onScanFinished(std::shared_ptr<DirectoryScanResult> resul
     // worker, and at ~45 ms for 20,000 entries it is not what made opening a
     // directory slow anyway.
     sortEntryLists();
-    emit loaded(result->path);
-    if(mListSource == SOURCE_DIRECTORY)
-        startFileWatcher(result->path);
+    emit loaded(result.path);
 }
 
 void DirectoryManager::sortEntryLists() {
-    if(settings->sortFolders())
-        std::sort(dirEntryVec.begin(), dirEntryVec.end(),
-                  std::bind(compareFunction(), this, std::placeholders::_1, std::placeholders::_2));
-    else
-        std::sort(dirEntryVec.begin(), dirEntryVec.end(),
-                  std::bind(&DirectoryManager::path_entry_compare, this, std::placeholders::_1, std::placeholders::_2));
+    std::sort(dirEntryVec.begin(), dirEntryVec.end(),
+              std::bind(dirCompareFunction(), this, std::placeholders::_1, std::placeholders::_2));
     std::sort(fileEntryVec.begin(), fileEntryVec.end(),
               std::bind(compareFunction(), this, std::placeholders::_1, std::placeholders::_2));
     // Both orders just changed, so every cached index is stale.
@@ -439,9 +432,7 @@ bool DirectoryManager::insertFileEntry(const QString &filePath) {
 bool DirectoryManager::forceInsertFileEntry(const QString &filePath) {
     if(!this->isFile(filePath) || containsFile(filePath))
         return false;
-    std::filesystem::directory_entry stdEntry(toStdString(filePath));
-    QString fileName = QString::fromStdString(stdEntry.path().filename().generic_string()); // isn't it beautiful
-    FSEntry FSEntry(filePath, fileName, stdEntry.file_size(), stdEntry.last_write_time(), stdEntry.is_directory());
+    FSEntry FSEntry(filePath); // copes with a file that is gone again by now
     insert_sorted(fileEntryVec, FSEntry,
                   std::bind(compareFunction(), this, std::placeholders::_1, std::placeholders::_2));
     invalidateFileIndexCache();
@@ -465,17 +456,32 @@ void DirectoryManager::removeFileEntry(const QString &filePath) {
 void DirectoryManager::updateFileEntry(const QString &filePath) {
     if(!containsFile(filePath))
         return;
-    FSEntry newEntry(filePath);
-    int index = indexOfFile(filePath);
-    if(fileEntryVec.at(index).modifyTime != newEntry.modifyTime)
-        fileEntryVec.at(index) = newEntry;
+    fileEntryVec.at(indexOfFile(filePath)) = FSEntry(filePath);
     qDebug() << "fileMod" << filePath;
     emit fileModified(filePath);
 }
 
+QString DirectoryManager::inOtherCase(const QString &path, bool dir) const {
+    QFileInfo const file(path);
+    for(FSEntry const &entry : dir ? dirEntryVec : fileEntryVec) {
+        std::error_code error;
+        if(entry.path == path || entry.name.compare(file.fileName(), Qt::CaseInsensitive) != 0 ||
+           !std::filesystem::equivalent(toStdString(entry.path), toStdString(path), error))
+            continue;
+        // If one is a link to the other, both names are there.
+        auto const names = file.dir().entryList(QDir::AllEntries | QDir::Hidden | QDir::System, QDir::Unsorted);
+        if(!names.contains(entry.name) || !names.contains(file.fileName()))
+            return entry.path;
+    }
+    return QString();
+}
+
 void DirectoryManager::renameFileEntry(const QString &oldFilePath, const QString &newFileName) {
-    QFileInfo fi(oldFilePath);
-    QString newFilePath = fi.absolutePath() + "/" + newFileName;
+    QString newFilePath = oldFilePath.left(oldFilePath.lastIndexOf('/') + 1) + newFileName;
+    // It may have been written over a file with this name in another case.
+    QString const replaced = inOtherCase(newFilePath);
+    if(!replaced.isEmpty() && replaced != oldFilePath)
+        removeFileEntry(replaced);
     if(!containsFile(oldFilePath)) {
         if(containsFile(newFilePath))
             updateFileEntry(newFilePath);
@@ -487,25 +493,23 @@ void DirectoryManager::renameFileEntry(const QString &oldFilePath, const QString
         removeFileEntry(oldFilePath);
         return;
     }
-    if(containsFile(newFilePath)) {
-        int replaceIndex = indexOfFile(newFilePath);
-        fileEntryVec.erase(fileEntryVec.begin() + replaceIndex);
-        invalidateFileIndexCache();
-        emit fileRemoved(newFilePath, replaceIndex);
-    }
+    // If there was another file of that name, its entry stands for this one now. It does not go in between, as whoever
+    // looks at that file would be sent to the next one.
+    bool const over = containsFile(newFilePath);
     // remove the old one
     int oldIndex = indexOfFile(oldFilePath);
     fileEntryVec.erase(fileEntryVec.begin() + oldIndex);
     invalidateFileIndexCache();
     // insert
-    std::filesystem::directory_entry stdEntry(toStdString(newFilePath));
-    FSEntry FSEntry(newFilePath, newFileName, stdEntry.file_size(), stdEntry.last_write_time(),
-                    stdEntry.is_directory());
-    insert_sorted(fileEntryVec, FSEntry,
-                  std::bind(compareFunction(), this, std::placeholders::_1, std::placeholders::_2));
+    FSEntry FSEntry(newFilePath); // as above
+    if(over)
+        fileEntryVec.at(indexOfFile(newFilePath)) = FSEntry;
+    else
+        insert_sorted(fileEntryVec, FSEntry,
+                      std::bind(compareFunction(), this, std::placeholders::_1, std::placeholders::_2));
     invalidateFileIndexCache();
     qDebug() << "fileRen" << oldFilePath << newFilePath;
-    emit fileRenamed(oldFilePath, oldIndex, newFilePath, indexOfFile(newFilePath));
+    emit fileRenamed(oldFilePath, oldIndex, newFilePath, indexOfFile(newFilePath), over);
 }
 
 // ---- dir entries
@@ -513,14 +517,9 @@ void DirectoryManager::renameFileEntry(const QString &oldFilePath, const QString
 bool DirectoryManager::insertDirEntry(const QString &dirPath) {
     if(containsDir(dirPath))
         return false;
-    std::filesystem::directory_entry stdEntry(toStdString(dirPath));
-    QString dirName = QString::fromStdString(stdEntry.path().filename().generic_string()); // isn't it beautiful
-    FSEntry FSEntry;
-    FSEntry.name = dirName;
-    FSEntry.path = dirPath;
-    FSEntry.isDirectory = true;
+    FSEntry FSEntry(dirPath, QFileInfo(dirPath).fileName(), true);
     insert_sorted(dirEntryVec, FSEntry,
-                  std::bind(compareFunction(), this, std::placeholders::_1, std::placeholders::_2));
+                  std::bind(dirCompareFunction(), this, std::placeholders::_1, std::placeholders::_2));
     invalidateDirIndexCache();
     qDebug() << "dirIns" << dirPath;
     emit dirAdded(dirPath);
@@ -540,20 +539,15 @@ void DirectoryManager::removeDirEntry(const QString &dirPath) {
 void DirectoryManager::renameDirEntry(const QString &oldDirPath, const QString &newDirName) {
     if(!containsDir(oldDirPath))
         return;
-    QFileInfo fi(oldDirPath);
-    QString newDirPath = fi.absolutePath() + "/" + newDirName;
+    QString newDirPath = oldDirPath.left(oldDirPath.lastIndexOf('/') + 1) + newDirName;
     // remove the old one
     int oldIndex = indexOfDir(oldDirPath);
     dirEntryVec.erase(dirEntryVec.begin() + oldIndex);
     invalidateDirIndexCache();
     // insert
-    std::filesystem::directory_entry stdEntry(toStdString(newDirPath));
-    FSEntry FSEntry;
-    FSEntry.name = newDirName;
-    FSEntry.path = newDirPath;
-    FSEntry.isDirectory = true;
+    FSEntry FSEntry(newDirPath, newDirName, true);
     insert_sorted(dirEntryVec, FSEntry,
-                  std::bind(compareFunction(), this, std::placeholders::_1, std::placeholders::_2));
+                  std::bind(dirCompareFunction(), this, std::placeholders::_1, std::placeholders::_2));
     invalidateDirIndexCache();
     qDebug() << "dirRen" << oldDirPath << newDirPath;
     emit dirRenamed(oldDirPath, oldIndex, newDirPath, indexOfDir(newDirPath));
@@ -579,29 +573,83 @@ bool DirectoryManager::fileWatcherActive() {
 //----------------------------------------------------------------------------
 // fs watcher events  ( onFile___External() )
 // these take file NAMES, not paths
+
+// The name something has on the disk. Windows finds "a.png" even if it is called "A.PNG".
+static QString nameOnDisk(QString const &path) {
+#ifdef Q_OS_WIN32
+    WIN32_FIND_DATAW found;
+    HANDLE const search = FindFirstFileW(toStdString(path).c_str(), &found);
+    if(search != INVALID_HANDLE_VALUE) {
+        FindClose(search);
+        return QString::fromWCharArray(found.cFileName);
+    }
+#endif
+    return QFileInfo(path).fileName();
+}
+
+// Goes by what is there now. The report that something was removed or added may be out of date, and most programs save
+// a file by putting a new one in its place: whoever looks at it must not end up at the next file then, only to delete
+// that one by mistake.
+void DirectoryManager::refreshEntry(const QString &reportedPath) {
+    // The views may process events when they hear of a change, and it can be another folder after that.
+    if(!watcher || reportedPath.left(reportedPath.lastIndexOf('/') + 1) != watcher->watchPath())
+        return;
+    QString const name = nameOnDisk(reportedPath), path = watcher->watchPath() + name;
+    if(containsDir(path)) {
+        if(!isDir(path))
+            removeDirEntry(path);
+    } else if(containsFile(path)) {
+        if(isFile(path))
+            updateFileEntry(path);
+        else
+            removeFileEntry(path);
+    } else if(settings->showHiddenFiles() || !QFileInfo(path).isHidden()) {
+        bool const dir = isDir(path);
+        QString const before = inOtherCase(path, dir);
+        if(!before.isEmpty())
+            dir ? renameDirEntry(before, name) : renameFileEntry(before, name);
+        else if(dir)
+            insertDirEntry(path);
+        else
+            insertFileEntry(path);
+    }
+}
+
+// Whether the file that has this name now was on the list under another one, as when a folder is renumbered.
+bool DirectoryManager::wasListedElsewhere(const QString &path) const {
+    FSEntry const file(path);
+    return std::any_of(fileEntryVec.begin(), fileEntryVec.end(), [&](FSEntry const &entry) {
+        return entry.path != path && entry.modifyTime == file.modifyTime && entry.size == file.size;
+    });
+}
+
 void DirectoryManager::onFileRemovedExternal(QString fileName) {
-    QString fullPath = watcher->watchPath() + "/" + fileName;
-    removeDirEntry(fullPath);
-    removeFileEntry(fullPath);
+    QString const path = watcher->watchPath() + fileName;
+    if(containsFile(path) || containsDir(path)) // if not, there may be a new one, but that is reported next
+        refreshEntry(path);
 }
 
 void DirectoryManager::onFileAddedExternal(QString fileName) {
-    QString fullPath = watcher->watchPath() + "/" + fileName;
-    if(isDir(fullPath))
-        insertDirEntry(fullPath);
-    else
-        insertFileEntry(fullPath);
+    refreshEntry(watcher->watchPath() + fileName);
 }
 
 void DirectoryManager::onFileRenamedExternal(QString oldName, QString newName) {
-    QString oldPath = watcher->watchPath() + "/" + oldName;
-    QString newPath = watcher->watchPath() + "/" + newName;
-    if(isDir(newPath))
+    QString oldPath = watcher->watchPath() + oldName;
+    QString newPath = watcher->watchPath() + newName;
+    if(containsDir(oldPath) && !isDir(oldPath) && isDir(newPath) && !containsDir(newPath)) {
         renameDirEntry(oldPath, newName);
-    else
+    } else if(containsFile(oldPath) && isSupportedFile(newPath) && (!isFile(oldPath) || wasListedElsewhere(oldPath))) {
         renameFileEntry(oldPath, newName);
+    } else { // only put aside for a new version, which has the old name now, or never been on the list
+        onFileRemovedExternal(oldName);
+        refreshEntry(newPath);
+    }
 }
 
 void DirectoryManager::onFileModifiedExternal(QString fileName) {
-    updateFileEntry(watcher->watchPath() + "/" + fileName);
+    QString const path = watcher->watchPath() + fileName;
+    if(!containsFile(path) && !containsDir(path))
+        refreshEntry(path);
+    else if(isFile(path)) // if not, it has another name by now or is gone, and that is reported next
+        updateFileEntry(path);
 }

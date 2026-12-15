@@ -6,6 +6,91 @@ The heading for each version is what qimgv shows in its "what's new" window
 after an update, so keep them as `## <version>` and keep the prose readable by
 someone who is not following the commit log.
 
+## 2.1.2
+
+**Faster start on Windows**
+
+- The first start after a reboot took several seconds and now takes about one.
+  Most of that time went to the virus scanner, which checks every file of
+  qimgv the first time it is used. qimgv now needs far fewer of them before
+  its window appears, and has them checked at the same time instead of one
+  after the other.
+- Later starts are faster as well: the window is there in about a quarter of
+  the time.
+- In return, when you start with a picture and go on to a video, that first
+  one takes a moment longer to appear. After it, videos open as fast as before.
+- `qimgv.exe` no longer contains the whole application; most of it is now in
+  `qimgv.dll` next to it. If you update the portable version by hand, copy all
+  files, not just the exe.
+
+**Fixes**
+
+- When another program adds, changes, renames or deletes files, qimgv notices it
+  again in every folder. On Windows it did so only in the first folder you
+  opened, on Linux in about every other one. On Windows it also froze in rare
+  cases when you went on to another folder.
+- When another program saved the picture on screen, qimgv often went on to the
+  next one, as if yours had been deleted. Now it stays and shows the new
+  version. The same could happen when you replaced another picture by renaming
+  yours. Edits that you have not saved are no longer lost when another program
+  changes the file, or when the file is renamed.
+- In the folder view, another program could change your selection, so that Enter
+  or Delete met the wrong file: by renaming the file you had opened last, or by
+  adding the first file to a folder while you had a subfolder selected. And if
+  the selected picture disappeared while qimgv asked whether to rotate or flip
+  it, the next one was changed instead.
+- Pictures opened from a network path like `\\server\photos` were not shown.
+  In the root folder of a drive, such as `E:\`, qimgv noticed new files but no
+  other changes.
+- Videos that were copied into the folder on screen often showed "error"
+  instead of a thumbnail.
+- A video could start to play behind the folder view, where you only heard it,
+  when another program renamed it. So did the first video or track that was
+  copied into an empty folder.
+- If you saved, pasted, copied or moved a picture over another one in the folder,
+  the old version of that one could come up.
+- In random mode, some key presses did nothing after files had been deleted, and
+  after files had been added, some never came up. Going back now leads through
+  the files that random mode has shown, the last one first.
+- After the only file of a folder had been deleted, the question whether to save
+  your changes to it stayed on screen. If it was a track, a new file in its place
+  was sometimes not opened.
+- A file that disappeared just as qimgv was adding it to the list could crash
+  qimgv, and so could files that came or went while the thumbnail panel or the
+  folder view was being filled, and files or folders with a damaged name, for
+  example one cut off in the middle of an emoji.
+- If another program had added a file in the meantime, the folder view could
+  open with the neighbour of the current file selected.
+- Closing the window while qimgv was still starting did not always work: the
+  window could come back, or qimgv kept running without one.
+- Pressing X (crop) right after the start could crash qimgv, and F5 in an empty
+  folder always did.
+- After starting with a folder in a maximized window, Enter did nothing until
+  you had selected a file.
+- When you paged quickly, or another program deleted several files at once, the
+  title could name another file than the one on screen. A key pressed right
+  after opening a file from the folder view could get lost.
+- With "Automatic window resize", the window no longer changes its size while you
+  are in the folder view.
+- A slideshow often skipped the first video, or repeated it for ever. Now it
+  plays every video once and then goes on. It no longer gets stuck at a file that
+  cannot be shown, or when you delete the video on screen, and what comes after a
+  deleted file gets its full time. If you started it in the folder view with no
+  file open, the title did not say so, and the key for it did not end it.
+- If you opened or dropped a file that qimgv cannot show, such as a text file,
+  nothing seemed to happen, but with the next picture qimgv changed over to the
+  folder of that file. Now it says that it cannot open the file, and stays where
+  it is. If it knows the type but cannot load the file, the arrow keys now lead
+  on from there.
+- The folder view now shows error messages as well, for example when a file could
+  not be renamed.
+- When you sorted by date or size, files with the same date or size were mixed up,
+  and so were folders, if there were more than 16. Now they are in the order of
+  their names. And what was added or renamed could come up in another place than
+  after opening the folder again.
+- If another program added, removed or renamed a file while you held Shift to
+  select a range in the folder view, the wrong files could end up selected.
+
 ## 2.1.1
 
 - On Windows, files that open in qimgv by default now show in Explorer what

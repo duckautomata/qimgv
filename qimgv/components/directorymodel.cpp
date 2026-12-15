@@ -58,6 +58,10 @@ QString DirectoryModel::filePathAt(int index) const {
     return dirManager.filePathAt(index);
 }
 
+QStringList DirectoryModel::fileList() const {
+    return dirManager.fileList();
+}
+
 QString DirectoryModel::dirNameAt(int index) const {
     return dirManager.dirNameAt(index);
 }
@@ -134,14 +138,27 @@ void DirectoryModel::removeFile(const QString &filePath, bool trash, FileOpResul
 void DirectoryModel::renameEntry(const QString &oldPath, const QString &newName, bool force, FileOpResult &result) {
     bool isDir = dirManager.isDir(oldPath);
     FileOperations::rename(oldPath, newName, force, result);
-    // chew through watcher events so they wont be processed out of order
-    qApp->processEvents();
     if(result != FileOpResult::SUCCESS)
         return;
-    if(isDir)
+    if(isDir) {
         dirManager.renameDirEntry(oldPath, newName);
-    else
+    } else {
+        forgetEdits(oldPath.left(oldPath.lastIndexOf('/') + 1) + newName); // as in discardEdits()
         dirManager.renameFileEntry(oldPath, newName);
+    }
+}
+
+bool DirectoryModel::forgetEdits(const QString &filePath) {
+    auto const img = std::dynamic_pointer_cast<ImageStatic>(cache.get(filePath));
+    return img && img->discardEditedImage();
+}
+
+void DirectoryModel::discardEdits(const QString &filePath) {
+    bool const edited = forgetEdits(filePath);
+    forgetEdits(dirManager.inOtherCase(filePath)); // or they would go along once the new name is reported
+    // While there were edits, it was not loaded again when another program saved the file.
+    if(!reloadIfChanged(filePath) && edited)
+        emit imageUpdated(filePath);
 }
 
 void DirectoryModel::removeDir(const QString &dirPath, bool trash, bool recursive, FileOpResult &result) {
@@ -158,6 +175,8 @@ void DirectoryModel::removeDir(const QString &dirPath, bool trash, bool recursiv
 
 void DirectoryModel::copyFileTo(const QString &srcFile, const QString &destDirPath, bool force, FileOpResult &result) {
     FileOperations::copyFileTo(srcFile, destDirPath, force, result);
+    if(result == FileOpResult::SUCCESS)
+        discardEdits(QDir(destDirPath).filePath(QFileInfo(srcFile).fileName()));
 }
 
 void DirectoryModel::moveFileTo(const QString &srcFile, const QString &destDirPath, bool force, FileOpResult &result) {
@@ -167,6 +186,7 @@ void DirectoryModel::moveFileTo(const QString &srcFile, const QString &destDirPa
     if(result == FileOpResult::SUCCESS) {
         if(destDirPath != this->directoryPath())
             dirManager.removeFileEntry(srcFile);
+        discardEdits(QDir(destDirPath).filePath(QFileInfo(srcFile).fileName()));
     }
 }
 // -----------------------------------------------------------------------------
@@ -230,6 +250,7 @@ bool DirectoryModel::saveFile(const QString &filePath, const QString &destPath) 
             // handle same dir
             if(fiSrc.absolutePath() == fiDest.absolutePath()) {
                 // overwrite
+                discardEdits(destPath);
                 if(!dirManager.containsFile(destPath) && dirManager.insertFileEntry(destPath))
                     emit fileModified(destPath);
             }
@@ -250,14 +271,8 @@ void DirectoryModel::onFileAdded(QString filePath) {
 }
 
 void DirectoryModel::onFileModified(QString filePath) {
-    QDateTime modTime = lastModified(filePath);
-    if(modTime.isValid()) {
-        auto img = cache.get(filePath);
-        if(img) {
-            // check if file on disk is different
-            if(modTime != img->lastModified())
-                reload(filePath);
-        }
+    if(lastModified(filePath).isValid()) {
+        reloadIfChanged(filePath);
         emit fileModified(filePath);
     }
 }
@@ -267,9 +282,20 @@ void DirectoryModel::onFileRemoved(QString filePath, int index) {
     emit fileRemoved(filePath, index);
 }
 
-void DirectoryModel::onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo) {
+void DirectoryModel::onFileRenamed(QString fromPath, int indexFrom, QString toPath, int indexTo, bool over) {
+    auto const img = std::dynamic_pointer_cast<ImageStatic>(cache.get(fromPath));
+    auto const replaced = cache.get(toPath);
     unload(fromPath);
-    emit fileRenamed(fromPath, indexFrom, toPath, indexTo);
+    if(replaced && !replaced->isEdited()) // another file had that name before
+        unload(toPath);
+    if(img && img->isEdited()) { // what has not been saved yet goes along
+        auto const renamed = std::dynamic_pointer_cast<ImageStatic>(loader.load(toPath));
+        if(renamed && renamed->setEditedImage(std::make_unique<QImage const>(*img->getImage()))) {
+            unload(toPath);
+            cache.insert(renamed);
+        }
+    }
+    emit fileRenamed(fromPath, indexFrom, toPath, indexTo, over);
 }
 
 bool DirectoryModel::isLoaded(int index) const {
@@ -331,6 +357,18 @@ void DirectoryModel::reload(QString filePath) {
         dirManager.updateFileEntry(filePath);
         load(filePath, false);
     }
+}
+
+// Loads the file again if it has changed. Maybe only the size tells, if it was loaded while it was still being written.
+bool DirectoryModel::reloadIfChanged(const QString &filePath) {
+    auto const img = cache.get(filePath);
+    QFileInfo const file(filePath);
+    if(!img || img->isEdited() || !file.exists()) // edits would be lost
+        return false;
+    if(file.lastModified() == img->lastModified() && file.size() == img->fileSize())
+        return false;
+    reload(filePath);
+    return true;
 }
 
 void DirectoryModel::preload(QString filePath) {

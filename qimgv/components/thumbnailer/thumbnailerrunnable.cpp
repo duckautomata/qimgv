@@ -201,9 +201,9 @@ std::pair<QImage *, QSize> ThumbnailerRunnable::createThumbnail(QString path, co
 }
 
 std::pair<QImage *, QSize> ThumbnailerRunnable::createVideoThumbnail(QString path, int size, bool squared) {
-    QFileInfo fi(path);
     QImageReader reader;
-    QString tmpFilePath = settings->tmpDir() + fi.fileName() + ".png";
+    // Not named after the video: the strip and the folder view can both be making a thumbnail of it.
+    QString tmpFilePath = settings->tmpDir() + QUuid::createUuid().toString(QUuid::Id128) + ".png";
     QString tmpFilePathEsc = tmpFilePath;
     tmpFilePathEsc.replace("%", "%%");
     QProcess process;
