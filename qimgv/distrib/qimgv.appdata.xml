@@ -68,6 +68,15 @@
   <url type="vcs-browser">https://github.com/duckautomata/qimgv</url>
 
   <releases>
+    <release version="2.1.2" date="2026-12-14">
+      <description>
+        <p>The first start after a reboot is much faster on Windows. Files that
+           other programs add, change, rename or delete are noticed in every
+           folder again. Slideshows play each video once and no longer get
+           stuck, and many smaller faults around sorting, selecting and opening
+           files are fixed.</p>
+      </description>
+    </release>
     <release version="2.1.1" date="2026-11-17">
       <description>
         <p>On Windows, audio and video files set to open in qimgv get their own

@@ -497,6 +497,9 @@ void Test_FormatDetect::initTestCase() {
 // Opening a picture used to load every image plugin there is, and after a reboot the window had to wait until a
 // virus scanner was through with them. It takes only the one for its format.
 void Test_FormatDetect::loadsNoNeedlessPlugin() {
+#if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
+    QSKIP("Before 6.9, Qt asks every image plugin about every format");
+#endif
     const qsizetype before = loadedImagePlugins().size();
     // Qt reads PNG without a plugin, but one may have to say whether it does APNG.
     QCOMPARE(int(DocumentInfo(dataPath("png_still.png")).type()), int(STATIC));

@@ -39,7 +39,7 @@ someone who is not following the commit log.
   adding the first file to a folder while you had a subfolder selected. And if
   the selected picture disappeared while qimgv asked whether to rotate or flip
   it, the next one was changed instead.
-- Pictures opened from a network path such as `\\server\photos` were not shown.
+- Pictures opened from a network path like `\\server\photos` were not shown.
   In the root folder of a drive, such as `E:\`, qimgv noticed new files but no
   other changes.
 - Videos that were copied into the folder on screen often showed "error"
@@ -50,11 +50,11 @@ someone who is not following the commit log.
 - If you saved, pasted, copied or moved a picture over another one in the folder,
   the old version of that one could come up.
 - In random mode, some key presses did nothing after files had been deleted, and
-  files that were added never came up. Going back now always leads to the file
-  that was shown before.
+  after files had been added, some never came up. Going back now leads through
+  the files that random mode has shown, the last one first.
 - After the only file of a folder had been deleted, the question whether to save
   your changes to it stayed on screen. If it was a track, a new file in its place
-  was not opened.
+  was sometimes not opened.
 - A file that disappeared just as qimgv was adding it to the list could crash
   qimgv, and so could files that came or went while the thumbnail panel or the
   folder view was being filled, and files or folders with a damaged name, for

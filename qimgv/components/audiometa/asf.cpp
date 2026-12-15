@@ -65,7 +65,7 @@ public:
         auto it = mIndex.constFind(id);
         if(it == mIndex.constEnd()) {
             it = mIndex.insert(id, mGroups.size());
-            mGroups.append({name, {}, {}});
+            mGroups.append(Group{name, {}, {}});
         }
         // A set, not a scan of the list: thousands of long values under one name would take quadratic time.
         Group &group = mGroups[*it];
