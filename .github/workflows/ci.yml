@@ -174,8 +174,18 @@ jobs:
         with:
           key: macos
 
+      # Homebrew's mpv.pc requires libarchive, which Homebrew keeps off
+      # pkg-config's search path (keg-only). Older mpv bottles named its .pc
+      # file by full path, which pkgconf 3.0.11 no longer accepts. Without this,
+      # CMake finds mpv but gets neither its headers nor its library. Not in
+      # $GITHUB_ENV: install-qt-action's setup-python replaces PKG_CONFIG_PATH.
+      # CMake only prints pkg-config's errors and goes on, so ask pkg-config
+      # first: if anything else goes missing, the job stops here and says what.
       - name: Configure
-        run: cmake --preset macos -DQIMGV_WERROR=OFF
+        run: |
+          export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          pkg-config --cflags --libs mpv > /dev/null
+          cmake --preset macos -DQIMGV_WERROR=OFF
 
       - name: Build
         run: cmake --build --preset macos
