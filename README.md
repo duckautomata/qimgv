@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Fast, configurable image viewer with optional video and audio playback.</b><br>
-  <sub>Qt 6 · Windows · builds on Linux and macOS</sub>
+  <sub>Qt 6 · Windows · builds on Linux</sub>
 </p>
 
 <p align="center">
@@ -99,8 +99,8 @@ Note that `qimgv` in your distro's repos is the **upstream** package, not this f
 
 Build from source. See [docs/BUILDING.md](docs/BUILDING.md).
 
-It compiles and its tests pass in CI, but no one has run the application on macOS
-yet — treat it as unverified rather than supported.
+CI does not build the macOS version, and no one has run it yet — treat it as
+unverified rather than supported.
 
 ## Building
 

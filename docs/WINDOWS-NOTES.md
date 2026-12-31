@@ -7,8 +7,8 @@ measured. This is reference material, not a task list.
 - Contribution rules, code style, the measurement expectation: [CONTRIBUTING.md](../CONTRIBUTING.md)
 - Installing a release: [INSTALL.md](INSTALL.md)
 
-Windows is the supported target. Linux and macOS are built by CI as a check that
-the code stays portable, but no release artifacts are produced for them.
+Windows is the supported target. Linux is built by CI as a check that the code
+stays portable; macOS is not. No release artifacts are produced for either.
 
 ---
 

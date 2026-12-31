@@ -169,13 +169,14 @@ brew install cmake ninja qt exiv2 opencv mpv pkgconf
 export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cmake --preset macos
 cmake --build --preset macos
+ctest --preset macos
 ```
 
 If an earlier configure ran without that line, add `--fresh` to the first `cmake` command: CMake
 keeps what pkg-config told it the first time.
 
-Produces `build/macos/bin/qimgv.app`. macOS support is best-effort — it builds and runs, but gets
-less testing than Windows and Linux.
+Produces `build/macos/bin/qimgv.app`. macOS support is best-effort: CI has no macOS job, and no one
+has run the application there yet.
 
 ---
 

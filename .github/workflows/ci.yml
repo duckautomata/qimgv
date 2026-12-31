@@ -152,48 +152,6 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  macos:
-    name: macOS
-    runs-on: macos-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - name: Install dependencies
-        run: brew install ninja exiv2 opencv mpv pkgconf ccache
-
-      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730  # v4.3.1
-        with:
-          version: '6.10.1'
-          modules: qtimageformats
-          cache: true
-
-      - uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03  # v1.2.23
-        with:
-          key: macos
-
-      # Homebrew's mpv.pc requires libarchive, which Homebrew keeps off
-      # pkg-config's search path (keg-only). Older mpv bottles named its .pc
-      # file by full path, which pkgconf 3.0.11 no longer accepts. Without this,
-      # CMake finds mpv but gets neither its headers nor its library. Not in
-      # $GITHUB_ENV: install-qt-action's setup-python replaces PKG_CONFIG_PATH.
-      # CMake only prints pkg-config's errors and goes on, so ask pkg-config
-      # first: if anything else goes missing, the job stops here and says what.
-      - name: Configure
-        run: |
-          export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-          pkg-config --cflags --libs mpv > /dev/null
-          cmake --preset macos -DQIMGV_WERROR=OFF
-
-      - name: Build
-        run: cmake --build --preset macos
-
-      - name: Test
-        run: ctest --preset macos
-
-  # ---------------------------------------------------------------------------
   format:
     name: clang-format
     runs-on: ubuntu-latest

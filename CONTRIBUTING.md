@@ -28,8 +28,8 @@ cmake --build --preset ci     # warnings are errors here
 ctest --preset ci
 ```
 
-CI runs the same thing on Linux (Qt 6.5 and current), Windows, and macOS. Getting `ci` green locally
-means CI will almost certainly agree.
+CI runs the same thing on Linux (Qt 6.5 and current) and Windows. Getting `ci` green locally means
+CI will almost certainly agree.
 
 ## Code style
 
