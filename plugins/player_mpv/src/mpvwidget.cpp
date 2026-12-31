@@ -193,6 +193,18 @@ void MpvWidget::seekRelative(int seconds) {
         command(QVariantList() << "seek" << seconds << "relative");
 }
 
+void MpvWidget::frameStepBack() {
+    // Without a picture of this file there is nothing to step back from.
+    if(mCover.covered())
+        return;
+    // Before its very first picture mpv crashes on this, as it reads the last entry of an empty list (0.40 and newer).
+    // It can know the size of that picture long before, so that is no sign of it. Asked only until there has been one,
+    // as the window waits for every answer.
+    mHadPicture = mHadPicture || !mpv::qt::is_error(getProperty("video-frame-info"));
+    if(mHadPicture)
+        command(QVariantList() << "frame-back-step");
+}
+
 void MpvWidget::setVideoPlacement(MpvPlacementOptions const &placement) {
     // A drag sends dozens of these a second, and every set is a round trip to mpv's core.
     if(mPlacementApplied && placement == mPlacement)

@@ -20,6 +20,11 @@ someone who is not following the commit log.
   could the video.
 - For HEVC, qimgv needs FFmpeg 9 or newer. The Windows packages contain it; on
   Linux it depends on the distribution.
+- Pressing `,` (one frame back) before the first video since the start of qimgv
+  had shown its first picture could crash the program.
+- A folder dropped on the folder view while no folder was open there seemed to
+  vanish: qimgv usually moved it to the root of the drive, such as `C:\`. Now
+  nothing happens.
 
 ## 2.1.2
 

@@ -20,7 +20,7 @@ permissions:
 jobs:
   # ---------------------------------------------------------------------------
   linux:
-    name: Linux (Qt ${{ matrix.qt }})
+    name: Linux (Qt ${{ matrix.qt }}${{ matrix.suffix }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -35,6 +35,13 @@ jobs:
             preset: ci
           - qt: '6.10.1'
             preset: ci
+          # The tests once more with AddressSanitizer and UBSan, which end a
+          # test at the first access to memory that the code does not own.
+          # MinGW has neither, so no other job would notice one.
+          - qt: '6.10.1'
+            preset: asan
+            suffix: ', memory checks'
+            cache: asan-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -67,7 +74,9 @@ jobs:
 
       - uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03  # v1.2.23
         with:
-          key: linux-qt${{ matrix.qt }}
+          # A cache is looked for by the beginning of its name, so what sets
+          # one apart from the others must not come last.
+          key: linux-${{ matrix.cache }}qt${{ matrix.qt }}
 
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}

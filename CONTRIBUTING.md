@@ -28,8 +28,9 @@ cmake --build --preset ci     # warnings are errors here
 ctest --preset ci
 ```
 
-CI runs the same thing on Linux (Qt 6.5 and current) and Windows. Getting `ci` green locally means
-CI will almost certainly agree.
+CI runs the same thing on Linux (Qt 6.5 and current) and Windows, and on Linux the tests once more with
+the `asan` preset, which looks for memory errors. Getting `ci` green locally means CI will almost
+certainly agree.
 
 ## Code style
 
@@ -87,7 +88,7 @@ Things that have bitten us before:
 There's a small ctest suite under `qimgv/tests/`. It's not comprehensive, and growing it is welcome —
 particularly for anything with tricky edge cases (format sniffing, index math, file operations).
 
-Tests run headless (`QT_QPA_PLATFORM=offscreen`); two on Windows use real windows, where nobody sees
+Tests run headless (`QT_QPA_PLATFORM=offscreen`); three on Windows use real windows, where nobody sees
 them. If a test needs an image plugin that may not be installed, `QSKIP` rather than fail — see
 `test_formatdetect.cpp` for the pattern.
 

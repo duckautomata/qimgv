@@ -32,6 +32,7 @@ public:
     void loadFile(const QString &file, VideoAlpha alpha);
     void stop();
     void seekRelative(int seconds);
+    void frameStepBack();
     void setProperty(const QString &name, const QVariant &value);
     QVariant getProperty(const QString &name) const;
     // Related to this:
@@ -88,6 +89,8 @@ private:
     bool mHevcAlpha = true;
     // Last size emitted; empty means there is no picture.
     QSize mVideoSize;
+    // Whether mpv has shown any picture yet, of whatever file. See frameStepBack().
+    bool mHadPicture = false;
     MpvPlacementOptions mPlacement;
     // True once all four sets for mPlacement are queued; a failed enqueue or an error reply clears it,
     // so the next setVideoPlacement() sends them again. Lets a drag skip repeats of one placement.

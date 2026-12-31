@@ -201,11 +201,25 @@ folder and pick a preset.
 ctest --preset dev
 ```
 
-Tests run headless via `QT_QPA_PLATFORM=offscreen`. On Windows two of them need the real thing and use
-windows you cannot see: one never shows its own, the other starts qimgv on a desktop of its own.
-Format-detection tests skip themselves when the relevant image plugin isn't installed, and those for the
-thumbnails of transparent videos when there is no `mpv` program, so a bare system won't produce false
-failures.
+Tests run headless via `QT_QPA_PLATFORM=offscreen`. On Windows three of them need the real thing and use
+windows you cannot see: two never show their own, the third starts qimgv on a desktop of its own.
+Format-detection tests skip themselves when the relevant image plugin isn't installed, those for the
+thumbnails of transparent videos when there is no `mpv` program, and the one for the video player when
+there is no OpenGL, so a bare system won't produce false failures.
+
+To look for memory errors and undefined behaviour, run them with AddressSanitizer and UBSan, on Linux or
+macOS (MinGW has neither). Fedora, RHEL and Rocky have the two in packages of their own:
+`sudo dnf install libasan libubsan`.
+
+```bash
+cmake --preset asan
+cmake --build --preset asan
+ctest --preset asan
+```
+
+The test preset is needed here: it makes undefined behaviour fail a test instead of only printing it, and
+turns off the search for leaks, as a few small ones at the end of a test are known and do no harm. CI does
+the same on Linux.
 
 ### Useful options
 

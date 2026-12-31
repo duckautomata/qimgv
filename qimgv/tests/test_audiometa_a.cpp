@@ -9,6 +9,7 @@
 #include <QImageReader>
 #include <QRandomGenerator>
 #include <functional>
+#include <limits>
 
 #include "audiometa_p.h"
 
@@ -1448,19 +1449,28 @@ void Test_Audiometa_A::matroskaLongTagNamesIgnored() {
     QVERIFY(!hasValue(meta, u"too long"_s));
 }
 
-// 1300 artists of 12 KB each, which differ only at the end: joined after a hash pass rather than each checked
-// against all before it.
+// 1300 artists of 12 KB each, joined after a hash pass rather than each checked against all before it. That would
+// take longer than the limit, and many times as long if they differ only at the end instead of at the beginning. Only
+// both together mean a fault, as a slow or busy machine misses the limit as well.
 void Test_Audiometa_A::matroskaManyValuesOfOneTag() {
-    QByteArray simpleTags;
-    for(int i = 0; i < 1300; i++)
-        simpleTags += simpleTag("ARTIST", QByteArray(12000, 'a') + QByteArray::number(i));
-    const QByteArray bytes = ebmlHeader() + element(kSegment, element(kTags, tag(50, simpleTags)));
-    QElapsedTimer timer;
-    timer.start();
-    AudioMetadata meta;
-    QVERIFY(parseMatroska(ByteSource(bytes), meta, kTagsOnly));
-    QVERIFY2(timer.elapsed() < 150, qPrintable(QString::number(timer.elapsed())));
-    QCOMPARE(meta.artist.count(u"; "_s), qsizetype(1299));
+    const QByteArray same(12000, 'a');
+    QByteArray simpleTags[2];
+    for(int i = 1000; i < 2300; i++) {
+        simpleTags[0] += simpleTag("ARTIST", QByteArray::number(i) + same);
+        simpleTags[1] += simpleTag("ARTIST", same + QByteArray::number(i));
+    }
+    qint64 fastest[2] = {std::numeric_limits<qint64>::max(), std::numeric_limits<qint64>::max()};
+    for(int i = 0; i < 6; i++) {
+        const QByteArray bytes = ebmlHeader() + element(kSegment, element(kTags, tag(50, simpleTags[i % 2])));
+        QElapsedTimer timer;
+        timer.start();
+        AudioMetadata meta;
+        QVERIFY(parseMatroska(ByteSource(bytes), meta, kTagsOnly));
+        fastest[i % 2] = qMin(fastest[i % 2], timer.nsecsElapsed());
+        QCOMPARE(meta.artist.count(u"; "_s), qsizetype(1299));
+    }
+    QVERIFY2(fastest[1] < 150'000'000 || fastest[1] < 4 * fastest[0],
+             qPrintable(u"%1 and %2 ns"_s.arg(fastest[0]).arg(fastest[1])));
 }
 
 // Every fixture and every hand-built sample, cut short at many points (and cut from the front, which moves an

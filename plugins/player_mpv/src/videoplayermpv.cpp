@@ -69,7 +69,7 @@ void VideoPlayerMpv::frameStep() {
 }
 
 void VideoPlayerMpv::frameStepBack() {
-    m_mpv->command(QVariantList() << "frame-back-step");
+    m_mpv->frameStepBack();
 }
 
 void VideoPlayerMpv::stop() {

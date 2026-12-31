@@ -487,6 +487,30 @@ set_tests_properties(qimgv_audioview_tests PROPERTIES
     ENVIRONMENT "${QIMGV_TEST_ENV}")
 
 # ---------------------------------------------------------------------------
+# The video player, with the real plugin. Needs OpenGL, hence not the offscreen
+# platform plugin; no window is shown. Only on Windows, as on Linux it would
+# need a display.
+# ---------------------------------------------------------------------------
+if(WIN32 AND TARGET player_mpv)
+    qt_add_executable(qimgv_videoplayer_tests
+        test_videoplayer.cpp
+        "${CMAKE_SOURCE_DIR}/qimgv/gui/viewers/videoplayer.cpp")
+    add_dependencies(qimgv_videoplayer_tests player_mpv)
+    target_include_directories(qimgv_videoplayer_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/qimgv/gui/viewers")
+    target_compile_definitions(qimgv_videoplayer_tests PRIVATE
+        QIMGV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+        QIMGV_TEST_PLAYER_PLUGIN="$<TARGET_FILE:player_mpv>")
+    target_link_libraries(qimgv_videoplayer_tests PRIVATE
+        Qt6::Test Qt6::OpenGLWidgets qimgv::warnings)
+
+    add_test(NAME qimgv_videoplayer_tests COMMAND qimgv_videoplayer_tests)
+    set_tests_properties(qimgv_videoplayer_tests PROPERTIES
+        TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1")
+endif()
+
+# ---------------------------------------------------------------------------
 # Media and volume keys: their names on every platform, and when qimgv takes
 # one rather than passing it on to the system. The real ActionManager, hence
 # settings and the script manager behind it.

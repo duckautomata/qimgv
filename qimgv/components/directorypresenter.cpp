@@ -279,6 +279,8 @@ void DirectoryPresenter::onDroppedInto(const QMimeData *data, QObject *source, i
         destDir = model->dirPathAt(targetIndex);
     if(destDir.isEmpty()) // fallback to the current dir
         destDir = model->directoryPath();
+    if(destDir.isEmpty()) // no folder is open; a dropped one would be moved to the root of the drive
+        return;
     pathList.removeAll(destDir); // remove target dir from source list
 
     // pass to core

@@ -22,5 +22,6 @@ public slots:
 private:
     std::shared_ptr<DocumentWidget> documentView;
     std::shared_ptr<FolderViewProxy> folderView;
-    ViewMode mode;
+    // Not the view to begin with, or showDocumentView() in the constructor would find nothing to do.
+    ViewMode mode = MODE_FOLDERVIEW;
 };
