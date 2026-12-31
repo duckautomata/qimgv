@@ -372,6 +372,31 @@ set_tests_properties(qimgv_audiothumbs_tests PROPERTIES
     ENVIRONMENT "${QIMGV_TEST_ENV}")
 
 # ---------------------------------------------------------------------------
+# Transparent videos: their thumbnails, made by the mpv program with the
+# options that the player uses for them, too. Skipped without that program.
+# ---------------------------------------------------------------------------
+get_target_property(_thumbnailer_sources qimgv_audiothumbs_tests SOURCES)
+list(REMOVE_ITEM _thumbnailer_sources test_audiothumbs.cpp)
+qt_add_executable(qimgv_videoalpha_tests test_videoalpha.cpp ${_thumbnailer_sources})
+target_include_directories(qimgv_videoalpha_tests PRIVATE
+    "${CMAKE_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/qimgv")
+target_compile_definitions(qimgv_videoalpha_tests PRIVATE
+    QIMGV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+    USE_MPV)
+target_link_libraries(qimgv_videoalpha_tests PRIVATE
+    Qt6::Test Qt6::Widgets Qt6::Svg qimgv::warnings)
+if(QIMGV_EXIV2)
+    target_link_libraries(qimgv_videoalpha_tests PRIVATE PkgConfig::Exiv2)
+    target_compile_definitions(qimgv_videoalpha_tests PRIVATE USE_EXIV2)
+endif()
+
+add_test(NAME qimgv_videoalpha_tests COMMAND qimgv_videoalpha_tests)
+set_tests_properties(qimgv_videoalpha_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "${QIMGV_TEST_ENV}")
+
+# ---------------------------------------------------------------------------
 # The Play folder playback mode: which files make up a folder's audio, and
 # where next/previous land. Pure logic over file paths.
 # ---------------------------------------------------------------------------

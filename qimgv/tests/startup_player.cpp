@@ -1,5 +1,8 @@
 // A stand-in for player_mpv.dll in test_startup.cpp, as that needs a graphics driver. Like the real one, it repeats a
-// video unless told otherwise, and reports the end of one that cannot be played as well, here an empty file.
+// video unless told otherwise, and reports the end of one that cannot be played as well, here an empty file. What it
+// was told to show it writes to shown.txt next to the program.
+#include <QCoreApplication>
+#include <QFile>
 #include <QFileInfo>
 #include <QThread>
 #include <QTimer>
@@ -17,7 +20,10 @@ public:
             }
         });
     }
-    bool showVideo(QString file) override {
+    bool showVideo(QString file, VideoAlpha alpha) override {
+        QFile shown(QCoreApplication::applicationDirPath() + "/shown.txt");
+        if(shown.open(QIODevice::Append))
+            shown.write(QStringLiteral("%1 %2\n").arg(QFileInfo(file).fileName()).arg(int(alpha)).toUtf8());
         broken = QFileInfo(file).size() == 0;
         end.start(broken ? 0 : 2000);
         return true;

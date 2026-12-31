@@ -24,6 +24,12 @@ behind the workaround is not recoverable from the code alone.
   native CMake cannot resolve the result. mpv pulls mujs in through
   `Requires.private`, which is why only the mpv plugin broke. Worth reporting
   upstream to MSYS2; `cmake/PkgConfigFixup.cmake` repairs it locally.
+- **`cmake --preset dev` stopped at "libmpv not found" after an MSYS2 update.**
+  mpv's `.pc` file requires `lua5.1 >= 5.1.0`. In December 2026 LuaJIT took the
+  place of Lua 5.1 there, and it gives its own version, 2.1. pkgconf then refuses
+  mpv altogether, although linking to libmpv needs nothing of Lua.
+  `plugins/player_mpv/CMakeLists.txt` now looks for the library itself if
+  pkg-config does not offer it.
 - **exiv2 0.28 dropped its wide-path API.** The only `open()` left takes a
   narrow `std::string` that the CRT decodes with the ANSI codepage, so EXIF on
   any path outside CP1252 failed. `main()` now puts `LC_CTYPE` in UTF-8 mode.
@@ -279,6 +285,7 @@ re-derivable from the source.
 | Animated AVIF | **verified end to end** on Linux *and* Windows — real ffmpeg/libaom file, `QImageReader` reports 10 frames, `QMovie` decodes all 10, and it animates in the running app |
 | ProRes 4444 alpha *decode* | **verified** — libmpv reports `pixelformat=yuva444p12`, `alpha=straight`, and accepts `background=none` |
 | ProRes 4444 alpha *compositing* | **verified** — transparency is visible and composites against the app background. Two bugs found doing it, both fixed; see "Platform quirks" above. |
+| VP8, VP9 and HEVC alpha | **verified** with mpv 0.42 and FFmpeg 9.1 — in the window the transparency grid shows through all three, also after jumping and looping, and their thumbnails are transparent. Each needs options of its own, see `videoalpha.h`. With FFmpeg 8.1, HEVC stays on black: from FFmpeg's list of formats, mpv takes the one without alpha there |
 | Directory scan on a slow network share | **verified, A/B against 2.0.0** — 2.0.0 locks the window until the listing finishes, then snaps back. 2.0.1 stays responsive throughout, zoom and pan included. Only next/previous image is inactive, for the few seconds the listing takes, and it now says so. |
 | Windows GUI | verified — every keyboard shortcut does its job; rendering, directory scan and title metadata all correct |
 | Windows portable package | verified — `package-windows.sh` produces a `build/dist/` that runs with MSYS2 off `PATH`; avif/heic/jxl/webp/tiff all `[x]` |
@@ -296,6 +303,24 @@ diffing it, which is not the same thing.
   the gate on a present `apng` reader is deliberate — qimgv shows frame 1 rather
   than claiming an animation it cannot play. Building
   [QtApng](https://github.com/Skycoder42/QtApng) would fix it.
+- **Some transparent videos stay opaque.** FFmpeg does not decode the alpha
+  channel of DNxHR, H.264 and VVC, and gives mpv that of HEVC only since version
+  9. qimgv looks for the one of HEVC in MP4, MOV and Matroska files, not in `.ts`
+  or bare streams, and copying such a video with ffmpeg or MKVToolNix usually
+  damages it. AV1 has no agreed way to store one in a video. And a video that
+  shows its alpha channel as a second half of the picture, as some web players
+  and effect packs want it, is an ordinary video to everyone else.
+- **An opaque part of a transparent VP8 or VP9 video is not shown**, as when two
+  clips have been joined without encoding them again. FFmpeg's decoder gives out
+  no pictures without an alpha channel once it has seen one: the last one stays
+  while the sound goes on, and without sound the video starts over.
+- **VP8, VP9 and HEVC with alpha are decoded on the CPU**, because the decoders
+  of graphics cards leave the alpha channel out. An eight-core desktop CPU plays
+  4K at 60 frames per second in VP9, and only just in HEVC. A jump in Full HD
+  takes more than half a second in VP8, since the decoder has to start ahead of
+  the place: ffmpeg gives the alpha channel keyframes of its own. After a jump to
+  where only the sound goes on, seconds after the last picture, that picture may
+  be opaque.
 - **Without a usable OpenGL driver, videos do not play and the picture
   freezes.** With the first video Qt starts to draw the window through OpenGL,
   so from then on it keeps showing what it showed last, while the title moves on.

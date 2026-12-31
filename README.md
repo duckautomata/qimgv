@@ -60,8 +60,10 @@ Run `qimgv --build-options` to see exactly which formats your install can read.
 ProRes (incl. 4444 with alpha) · MPEG-2/4 · Theora · WMV, in `mp4` `mkv` `webm` `mov` `avi` `ts`
 `m2ts` `mxf` `ogv` `3gp` `wmv` `flv` and more.
 
-Video with an alpha channel (ProRes 4444, VP9/AV1 alpha, transparent WebM) is composited against the
-application background rather than rendered over black.
+Video with an alpha channel is shown on the application background, or on the transparency grid, rather
+than on black. That covers transparent WebM (VP8 and VP9), HEVC with alpha as Apple encodes it, ProRes 4444
+and the other codecs whose alpha channel ffmpeg decodes, such as QuickTime Animation, FFV1, CineForm and HAP.
+HEVC takes FFmpeg 9 or newer, which the Windows packages include.
 
 **Audio (via libmpv — anything ffmpeg can decode):** MP3 · AAC · ALAC · FLAC · Vorbis · Opus · WAV ·
 AIFF · WMA · Monkey's Audio · WavPack · Musepack · TTA · DSD · AC-3 · DTS · tracker modules, in `mp3`

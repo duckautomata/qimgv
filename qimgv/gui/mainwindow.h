@@ -62,7 +62,7 @@ public:
     void onScalingFinished(std::unique_ptr<QPixmap> scaled);
     void showImage(std::unique_ptr<QPixmap> pixmap);
     void showAnimation(std::shared_ptr<QMovie> movie);
-    void showVideo(QString file);
+    void showVideo(QString file, VideoAlpha alpha);
     void showAudio(QString file);
     bool isShowingAudio();
     // See ViewerWidget::isAudioPlaying().

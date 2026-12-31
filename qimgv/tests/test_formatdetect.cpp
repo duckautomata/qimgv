@@ -122,6 +122,32 @@ QByteArray trak(const char *handler, bool enabled) {
     return box("trak", tkhd + box("edts", zeros(16)) + mdia);
 }
 
+// A sample entry of a video track, with the codec setup in `boxes`.
+QByteArray videoEntry(const char *type, const QByteArray &boxes) {
+    // 78 bytes that all of them have: the size and so on, with the depth near the end.
+    return box(type, zeros(74) + bigEndian<quint16>(24) + bigEndian<quint16>(0xFFFF) + boxes);
+}
+
+// Where the only sample of a track is, as small files have it, or as large ones do.
+QByteArray sampleAt(qint64 offset, qint64 size, bool large) {
+    if(large)
+        return fullBox("stsz", 0, bigEndian<quint32>(quint32(size)) + bigEndian<quint32>(1)) +
+               fullBox("co64", 0, bigEndian<quint32>(1) + bigEndian<quint64>(quint64(offset)));
+    return fullBox("stsz", 0, zeros(4) + bigEndian<quint32>(1) + bigEndian<quint32>(quint32(size))) +
+           fullBox("stco", 0, bigEndian<quint32>(1) + bigEndian<quint32>(quint32(offset)));
+}
+
+QByteArray videoTrak(std::initializer_list<QByteArray> entries, const QByteArray &samples = {}, bool enabled = true) {
+    QByteArray stsd = bigEndian<quint32>(quint32(entries.size()));
+    for(const QByteArray &entry : entries)
+        stsd += entry;
+    const QByteArray stbl = box("stbl", fullBox("stsd", 0, stsd) + fullBox("stts", 0, zeros(4)) + samples);
+    const QByteArray minf = box("minf", fullBox("vmhd", 1, zeros(8)) + stbl);
+    const QByteArray hdlr = fullBox("hdlr", 0, zeros(4) + "vide" + zeros(13));
+    return box("trak", fullBox("tkhd", enabled ? 0x7 : 0x6, zeros(80)) +
+                           box("mdia", fullBox("mdhd", 0, zeros(20)) + hdlr + minf));
+}
+
 QByteArray moov(const QByteArray &traks) {
     return box("moov", fullBox("mvhd", 0, zeros(96)) + traks);
 }
@@ -171,6 +197,14 @@ QByteArray tracks(std::initializer_list<int> trackTypes) {
     return ebml(0x1654AE6B, entries);
 }
 
+// One video track. `settings` go into its Video element.
+QByteArray videoTracks(const char *codecId, const QByteArray &settings, const QByteArray &codecPrivate = {}) {
+    const QByteArray entry = ebmlUint(0xD7, 1) + ebmlUint(0x83, 1) + ebml(0x86, codecId) +
+                             (codecPrivate.isEmpty() ? QByteArray() : ebml(0x63A2, codecPrivate)) +
+                             ebml(0xE0, ebmlUint(0xB0, 64) + ebmlUint(0xBA, 64) + settings);
+    return ebml(0x1654AE6B, ebml(0xAE, entry));
+}
+
 QByteArray seekHead(quint32 target, quint64 position) {
     return ebml(0x114D9B74, ebml(0x4DBB, ebml(0x53AB, bigEndian<quint32>(target)) + ebmlUint(0x53AC, position)));
 }
@@ -179,9 +213,35 @@ QByteArray info() {
     return ebml(0x1549A966, ebmlUint(0x2AD7B1, 1000000) + ebml(0x4D80, "qimgv test"));
 }
 
-QByteArray cluster(bool unknownSize) {
-    const QByteArray content = ebmlUint(0xE7, 0) + ebml(0xA3, QByteArray(300, '\x42'));
+QByteArray cluster(bool unknownSize, const QByteArray &blocks = {}) {
+    const QByteArray content = ebmlUint(0xE7, 0) + ebml(0xA3, QByteArray(300, '\x42')) + blocks;
     return unknownSize ? ebmlUnknownSize(0x1F43B675, content) : ebml(0x1F43B675, content);
+}
+
+// A block of the track in videoTracks().
+QByteArray block(quint32 id, const QByteArray &data) {
+    return ebml(id, "\x81" + zeros(3) + data);
+}
+
+// One with a picture, larger than what is read at once.
+QByteArray picture(quint32 id, const QByteArray &start = {}) {
+    return block(id, start + QByteArray(5000, '\x42'));
+}
+
+// The starts of keyframes, 64x64: VP8, and VP9 in the profiles 0 and 3. And of a picture between two of VP8.
+const QByteArray kVp8Keyframe = QByteArray::fromHex("1002009d012a40004000");
+const QByteArray kVp8Between = QByteArray::fromHex("3102000000fffc000000");
+const QByteArray kVp9Keyframe = QByteArray::fromHex("824983420003f003f6");
+const QByteArray kVp9Keyframe3 = QByteArray::fromHex("b124c1a108001f801f80");
+
+// The same with something next to it, which is the alpha channel if `additionId` is 1.
+QByteArray pictureWith(const QByteArray &addition, int additionId = 1, const QByteArray &start = {}) {
+    return ebml(0xA0, picture(0xA1, start) + ebml(0x75A1, ebml(0xA6, ebml(0xA5, addition + zeros(50)) +
+                                                                         ebmlUint(0xEE, quint64(additionId)))));
+}
+
+QByteArray webm(const QByteArray &tracksElement, const QByteArray &blocks = {}) {
+    return ebmlHeader("webm") + ebmlUnknownSize(0x18538067, info() + tracksElement + cluster(true, blocks));
 }
 
 // Tracks after the media, an unknown-size Cluster in the way: only the SeekHead leads there.
@@ -202,6 +262,76 @@ QByteArray matroskaTracksViaSecondSeekHead() {
     const QByteArray segment = seekHead(0x114D9B74, tracksAt + quint64(tracksElement.size())) + media + tracksElement +
                                seekHead(0x1654AE6B, tracksAt);
     return ebmlHeader("matroska") + ebml(0x18538067, segment);
+}
+
+// HEVC. The parameter sets are the ones encoders write; only what stands in them about layers matters here.
+
+// Apple's, of a video with alpha.
+const char *const kVpsApple = "40010c11ffff016000000300b0000003000003005d1940bf5d0800083020a400000300000300c520";
+// x265's: with an alpha channel in 8 and in 10 bits, with two views (spatial video), and with one picture only.
+const char *const kVpsAlpha = "40010c11ffff01600000030090000003000003003c92815b3c1800010704380b0000030004800000030000"
+                              "0301e4680a0005c500f7442552";
+const char *const kVpsAlpha10 = "40010c11ffff02200000030090000003000003003c92815b3c18000107043811000003000480000003000"
+                                "00301e4680a0005c522f7442552";
+const char *const kVpsTwoViews = "40010c11ffff01600000030090000003000003003c92815b3c2000083150e02c000003001200000300000"
+                                 "3000791a02800171403dd109548";
+// With a depth map in the place of an alpha channel. No encoder writes one, but the format allows it.
+const char *const kVpsDepth = "40010c11ffff0408000003009fa80000030000ffba02ffff080014050a7014000c0a00275480";
+const char *const kVpsPlain = "40010c01ffff01600000030090000003000003003c959809";
+// The sequence and picture parameter sets of the picture, and those of the alpha channel, which is layer 1.
+const char *const kSps = "420101016000000300b0000003000003005da00280802d162055b91b4145aaaa88b55c";
+const char *const kPps = "4401c073c06c90";
+const char *const kSpsAlpha = "420901016000000300b0000003000003005d4800a0200b4588156e46d0516aaaa22d57";
+const char *const kPpsAlpha = "44094807180d92";
+// What the colours next to the alpha channel are.
+const char *const kSeiPremultiplied = "4e01a50410007f9080";
+const char *const kSeiStraight = "4e01a50400007f9080";
+// The SEI message x265 signs its work with, ahead of the one that matters.
+const char *const kSeiSignedPremultiplied = "4e010504deadbeefa50410007f9080";
+// How a keyframe starts: the picture's, and the alpha channel's.
+const char *const kSlice = "2601af09";
+const char *const kSliceAlpha = "2609af09";
+
+// One array per parameter set.
+QByteArray parameterSets(std::initializer_list<const char *> nalUnits) {
+    QByteArray record(1, char(nalUnits.size()));
+    for(const char *hex : nalUnits) {
+        const QByteArray nal = QByteArray::fromHex(hex);
+        record +=
+            char(uchar(nal[0]) >> 1 & 0x3F) + bigEndian<quint16>(1) + bigEndian<quint16>(quint16(nal.size())) + nal;
+    }
+    return record;
+}
+
+// HEVCDecoderConfigurationRecord. The 3 says that NAL units have four bytes of length ahead of them.
+QByteArray hvcC(std::initializer_list<const char *> nalUnits) {
+    return "\x01" + zeros(20) + "\x03" + parameterSets(nalUnits);
+}
+
+QByteArray hevcEntry(std::initializer_list<const char *> nalUnits) {
+    return videoEntry("hvc1", box("hvcC", hvcC(nalUnits)));
+}
+
+// A picture, with slices larger than what is read at once.
+QByteArray hevcPicture(std::initializer_list<const char *> nalUnits) {
+    QByteArray picture;
+    for(const char *hex : nalUnits) {
+        QByteArray nal = QByteArray::fromHex(hex);
+        if((uchar(nal[0]) >> 1 & 0x3F) < 32)
+            nal += QByteArray(5000, '\x42');
+        picture += bigEndian<quint32>(quint32(nal.size())) + nal;
+    }
+    return picture;
+}
+
+// A video of one picture.
+QByteArray mov(std::initializer_list<QByteArray> entries, const QByteArray &picture, bool large = false) {
+    const QByteArray head = ftyp("qt  ", {"qt  "});
+    return head + box("mdat", picture) + moov(videoTrak(entries, sampleAt(head.size() + 8, picture.size(), large)));
+}
+
+QByteArray hevcMov(std::initializer_list<const char *> nalUnits) {
+    return mov({hevcEntry(nalUnits)}, hevcPicture({kSlice, kSliceAlpha}));
 }
 
 // ASF. GUIDs as stored on disk.
@@ -322,6 +452,7 @@ struct Built {
     Kind kind;
     const char *container;
     int type; // a DocumentType, or kAnyType
+    VideoAlpha alpha = VideoAlpha::None;
 };
 
 QList<Built> builtFiles(const QByteArray &flacFixture) {
@@ -357,7 +488,128 @@ QList<Built> builtFiles(const QByteArray &flacFixture) {
         {"avif sequence is not ours", "seq.avif", ftyp("avis", {"avif", "mif1", "miaf"}) + moov(trak("vide", true)),
          Kind::Unknown, "", ANIMATED},
 
+        // The alpha channel of HEVC is a layer of its own, which only the parameter sets tell of.
+        {"mov, hevc with alpha by apple", "alpha.mov",
+         hevcMov({kVpsApple, kSps, kSpsAlpha, kPps, kPpsAlpha, kSeiPremultiplied}), Kind::Video, "mov", VIDEO,
+         VideoAlpha::HevcPremultiplied},
+        {"mov, hevc with alpha, straight colours", "alpha.mov",
+         hevcMov({kVpsApple, kSpsAlpha, kPpsAlpha, kSeiStraight}), Kind::Video, "mov", VIDEO, VideoAlpha::Hevc},
+        {"mov, hevc with alpha, colours not named", "alpha.mov", hevcMov({kVpsAlpha, kSpsAlpha, kPpsAlpha}),
+         Kind::Video, "mov", VIDEO, VideoAlpha::Hevc},
+        {"mov, hevc with alpha, sei ahead of the vps", "alpha.mov",
+         hevcMov({kSeiSignedPremultiplied, kVpsAlpha10, kSpsAlpha, kPpsAlpha}), Kind::Video, "mov", VIDEO,
+         VideoAlpha::HevcPremultiplied},
+        {"mov, hevc whose alpha channel ffmpeg has lost", "copy.mov",
+         hevcMov({kVpsApple, kSps, kPps, kSeiPremultiplied}), Kind::Video, "mov", VIDEO, VideoAlpha::HevcLost},
+        {"mov, hevc with half of its alpha setup", "copy.mov",
+         hevcMov({kVpsApple, kSps, kSpsAlpha, kPps, kSeiPremultiplied}), Kind::Video, "mov", VIDEO,
+         VideoAlpha::HevcLost},
+        {"mov, hevc with a depth map", "depth.mov", hevcMov({kVpsDepth, kSps, kSpsAlpha, kPps, kPpsAlpha}), Kind::Video,
+         "mov", VIDEO, VideoAlpha::HevcLost},
+        {"mp4, hevc with alpha after sound and a disabled track", "alpha.mp4",
+         ftyp("mp42", {"isom"}) + box("mdat", zeros(64)) +
+             moov(trak("soun", true) + videoTrak({videoEntry("jpeg", {})}, {}, false) +
+                  videoTrak({videoEntry("hev1",
+                                        box("colr", zeros(11)) +
+                                            box("hvcC", hvcC({kVpsAlpha, kSpsAlpha, kPpsAlpha, kSeiPremultiplied})))})),
+         Kind::Video, "mp4", VIDEO, VideoAlpha::HevcPremultiplied},
+        {"mp4, hevc with alpha, its setup apart", "alpha.mp4",
+         ftyp("mp42", {"isom"}) +
+             moov(videoTrak(
+                 {videoEntry("hvc1", box("hvcC", hvcC({kVpsAlpha, kSps, kPps})) +
+                                         box("lhvC", "\x01" + zeros(4) + parameterSets({kSpsAlpha, kPpsAlpha})))})),
+         Kind::Video, "mp4", VIDEO, VideoAlpha::Hevc},
+        // The rest is in its first picture.
+        {"mov, hevc copied by ffmpeg, its alpha setup in the picture", "copy.mov",
+         mov({hevcEntry({kVpsAlpha, kSps, kPps})},
+             hevcPicture({kVpsAlpha, kSps, kSpsAlpha, kPps, kPpsAlpha, kSlice, kSliceAlpha})),
+         Kind::Video, "mov", VIDEO, VideoAlpha::Hevc},
+        {"mov, large hevc that names its colours in the picture", "alpha.mov",
+         mov({hevcEntry({kVpsAlpha, kSps, kSpsAlpha, kPps, kPpsAlpha})},
+             hevcPicture({kSeiPremultiplied, kSlice, kSlice, kSliceAlpha}), true),
+         Kind::Video, "mov", VIDEO, VideoAlpha::HevcPremultiplied},
+        {"mov, hevc with only the setup of an alpha channel", "gone.mov",
+         mov({hevcEntry({kVpsAlpha, kSps, kSpsAlpha, kPps, kPpsAlpha})}, hevcPicture({kSlice, kSlice})), Kind::Video,
+         "mov", VIDEO, VideoAlpha::HevcLost},
+        {"mov, joined from hevc without and with alpha", "joined.mov",
+         mov({hevcEntry({kVpsPlain, kSps, kPps}), hevcEntry({kVpsAlpha, kSps, kSpsAlpha, kPps, kPpsAlpha})},
+             hevcPicture({kSlice})),
+         Kind::Video, "mov", VIDEO, VideoAlpha::Hevc},
+        {"mov, hevc with a second view, not alpha", "spatial.mov", hevcMov({kVpsTwoViews, kSpsAlpha, kPpsAlpha}),
+         Kind::Video, "mov", VIDEO},
+        {"mov, plain hevc", "plain.mov", hevcMov({kVpsPlain, kSps, kPps}), Kind::Video, "mov", VIDEO},
+        {"mov, plain hevc that speaks of alpha", "plain.mov",
+         hevcMov({kVpsPlain, kSpsAlpha, kPpsAlpha, kSeiPremultiplied}), Kind::Video, "mov", VIDEO},
+        {"mov, hevc without parameter sets", "plain.mov", hevcMov({}), Kind::Video, "mov", VIDEO},
+
         // Matroska
+        {"webm, vp9 with alpha", "alpha.webm",
+         webm(videoTracks("V_VP9", ebmlUint(0x53C0, 1)), pictureWith(kVp9Keyframe)), Kind::Video, "webm", VIDEO,
+         VideoAlpha::Vp9},
+        {"webm, vp9 with alpha in 10 bits", "alpha.webm",
+         webm(videoTracks("V_VP9", ebmlUint(0x53C0, 1)), pictureWith(kVp9Keyframe3)), Kind::Video, "webm", VIDEO,
+         VideoAlpha::Vp9},
+        {"webm, vp8 with alpha, the usual id left out", "alpha.webm",
+         webm(videoTracks("V_VP8", ebmlUint(0x53C0, 1)),
+              ebml(0xA0, picture(0xA1) + ebml(0x75A1, ebml(0xA6, ebml(0xA5, kVp8Keyframe))))),
+         Kind::Video, "webm", VIDEO, VideoAlpha::Vp8},
+        {"webm, vp8 with alpha, whose first keyframe is the third picture", "cut.webm",
+         webm(videoTracks("V_VP8", ebmlUint(0x53C0, 1)),
+              pictureWith(kVp8Between) + pictureWith(kVp8Between) + pictureWith(kVp8Keyframe)),
+         Kind::Video, "webm", VIDEO, VideoAlpha::Vp8},
+        {"webm, vp9 with alpha, keyframes together", "alpha.webm",
+         ebmlHeader("webm") + ebml(0x18538067, info() + videoTracks("V_VP9", {}) +
+                                                   cluster(false, pictureWith(kVp9Keyframe, 1, kVp9Keyframe)) +
+                                                   cluster(false, pictureWith(zeros(9), 1, zeros(9))) +
+                                                   cluster(false, pictureWith(kVp9Keyframe, 1, kVp9Keyframe))),
+         Kind::Video, "webm", VIDEO, VideoAlpha::Vp9},
+        {"webm, vp9 with alpha, keyframes together, broken off in the last one", "alpha.webm",
+         ebmlHeader("webm") +
+             ebml(0x18538067, info() + videoTracks("V_VP9", {}) +
+                                  cluster(false, pictureWith(kVp9Keyframe, 1, kVp9Keyframe)).repeated(2))
+                 .chopped(1000),
+         Kind::Video, "webm", VIDEO, VideoAlpha::Vp9},
+        {"webm, vp9 with alpha, keyframes apart", "realtime.webm",
+         ebmlHeader("webm") +
+             ebml(0x18538067, info() + videoTracks("V_VP9", {}) +
+                                  cluster(false, pictureWith(kVp9Keyframe, 1, kVp9Keyframe)).repeated(15) +
+                                  cluster(false, pictureWith(zeros(9), 1, kVp9Keyframe))),
+         Kind::Video, "webm", VIDEO, VideoAlpha::Vp9Apart},
+        {"webm, vp9 with alpha, cut short", "alpha.webm", webm(videoTracks("V_VP9", ebmlUint(0x53C0, 1))), Kind::Video,
+         "webm", VIDEO, VideoAlpha::Vp9},
+        {"webm, vp9 with alpha after sound", "alpha.webm",
+         ebmlHeader("webm") + ebml(0x18538067, info() + videoTracks("V_VP9", {}) + cluster(false) +
+                                                   cluster(false, pictureWith(kVp9Keyframe))),
+         Kind::Video, "webm", VIDEO, VideoAlpha::Vp9},
+        {"webm, vp9 recorded by a browser", "plain.webm",
+         webm(videoTracks("V_VP9", ebmlUint(0x53C0, 1)), picture(0xA3) + pictureWith(kVp9Keyframe)), Kind::Video,
+         "webm", VIDEO},
+        {"webm, vp9 recorded by a browser, after sound", "plain.webm",
+         webm(videoTracks("V_VP9", ebmlUint(0x53C0, 1))) + cluster(true, picture(0xA3)), Kind::Video, "webm", VIDEO},
+        {"webm, vp9 with something else next to it", "plain.webm",
+         webm(videoTracks("V_VP9", ebmlUint(0x53C0, 1)), pictureWith(kVp9Keyframe, 4)), Kind::Video, "webm", VIDEO},
+        {"webm, vp9 with hdr metadata that has lost its id", "plain.webm",
+         webm(videoTracks("V_VP9", {}), pictureWith(QByteArray::fromHex("b5003c0001040140"))), Kind::Video, "webm",
+         VIDEO},
+        {"webm, vp9 with alpha that nothing announces", "alpha.webm",
+         webm(videoTracks("V_VP9", {}), pictureWith(kVp9Keyframe)), Kind::Video, "webm", VIDEO, VideoAlpha::Vp9},
+        {"webm, vp9", "plain.webm", webm(videoTracks("V_VP9", {}), picture(0xA3)), Kind::Video, "webm", VIDEO},
+        {"matroska, hevc with alpha", "alpha.mkv",
+         ebmlHeader("matroska") +
+             ebml(0x18538067,
+                  videoTracks("V_MPEGH/ISO/HEVC", {}, hvcC({kVpsAlpha, kSpsAlpha, kPpsAlpha, kSeiPremultiplied})) +
+                      cluster(false)),
+         Kind::Video, "matroska", VIDEO, VideoAlpha::HevcPremultiplied},
+        {"matroska, hevc by mkvmerge, alpha in blocks of its own", "alpha.mkv",
+         ebmlHeader("matroska") +
+             ebml(0x18538067, videoTracks("V_MPEGH/ISO/HEVC", {}, hvcC({kVpsAlpha, kSpsAlpha, kPpsAlpha})) +
+                                  cluster(false, block(0xA3, hevcPicture({kSlice, kSlice})) +
+                                                     block(0xA3, hevcPicture({kSliceAlpha})))),
+         Kind::Video, "matroska", VIDEO, VideoAlpha::HevcLost},
+        {"matroska, plain hevc", "plain.mkv",
+         ebmlHeader("matroska") +
+             ebml(0x18538067, videoTracks("V_MPEGH/ISO/HEVC", {}, hvcC({kVpsPlain})) + cluster(false)),
+         Kind::Video, "matroska", VIDEO},
         {"matroska, tracks only via SeekHead, video", "seek.mka", matroskaTracksViaSeekHead(1), Kind::Video, "matroska",
          VIDEO},
         {"matroska, tracks only via SeekHead, audio", "seek.mkv", matroskaTracksViaSeekHead(2), Kind::Audio, "matroska",
@@ -625,11 +877,12 @@ void Test_FormatDetect::detectsBuiltFiles_data() {
     QTest::addColumn<int>("kind");
     QTest::addColumn<QByteArray>("container");
     QTest::addColumn<int>("expectedType");
+    QTest::addColumn<int>("alpha");
     const QByteArray flac = fixture("audio/flac-picture.flac");
     QVERIFY(!flac.isEmpty());
     for(const Built &b : builtFiles(flac)) {
         QTest::newRow(b.name) << QString::fromLatin1(b.fileName) << b.bytes << int(b.kind) << QByteArray(b.container)
-                              << b.type;
+                              << b.type << int(b.alpha);
     }
 }
 
@@ -639,15 +892,18 @@ void Test_FormatDetect::detectsBuiltFiles() {
     QFETCH(int, kind);
     QFETCH(QByteArray, container);
     QFETCH(int, expectedType);
+    QFETCH(int, alpha);
 
     const QString path = writeTemp(fileName, bytes);
     QVERIFY(!path.isEmpty());
     const MediaProbe::Result result = MediaProbe::probe(path);
     QCOMPARE(int(result.kind), kind);
     QCOMPARE(result.container, container);
+    QCOMPARE(int(result.alpha), alpha);
     if(expectedType != kAnyType) {
         DocumentInfo info(path);
         QCOMPARE(int(info.type()), expectedType);
+        QCOMPARE(int(info.videoAlpha()), alpha);
     }
 }
 

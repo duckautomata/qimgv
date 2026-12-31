@@ -18,7 +18,7 @@ class VideoPlayerInitProxy : public VideoPlayer {
 public:
     VideoPlayerInitProxy(QWidget *parent = nullptr);
     ~VideoPlayerInitProxy();
-    bool showVideo(QString file);
+    bool showVideo(QString file, VideoAlpha alpha);
     void seek(int pos);
     void seekRelative(int pos);
     void pauseResume();

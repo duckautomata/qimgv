@@ -15,7 +15,7 @@ class VideoPlayerMpv : public VideoPlayer {
     Q_OBJECT
 public:
     explicit VideoPlayerMpv(QWidget *parent = nullptr);
-    bool showVideo(QString file);
+    bool showVideo(QString file, VideoAlpha alpha);
     void setVideoUnscaled(bool mode);
     int volume();
     void setBackgroundColor(QColor color) override;

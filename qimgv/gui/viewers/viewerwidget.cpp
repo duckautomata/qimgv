@@ -368,12 +368,12 @@ bool ViewerWidget::showAnimation(std::shared_ptr<QMovie> movie) {
     return true;
 }
 
-bool ViewerWidget::showVideo(QString file) {
+bool ViewerWidget::showVideo(QString file, VideoAlpha alpha) {
     stopPlayback();
     enableVideoPlayer();
     // The previous file's zoom level must not linger over this one.
     zoomIndicator->hide();
-    videoPlayer->showVideo(file);
+    videoPlayer->showVideo(file, alpha);
     hideCursorTimed(false);
     return true;
 }

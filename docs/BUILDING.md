@@ -202,8 +202,9 @@ ctest --preset dev
 
 Tests run headless via `QT_QPA_PLATFORM=offscreen`. On Windows two of them need the real thing and use
 windows you cannot see: one never shows its own, the other starts qimgv on a desktop of its own.
-Format-detection tests skip themselves when the relevant image plugin isn't installed, so a bare system
-won't produce false failures.
+Format-detection tests skip themselves when the relevant image plugin isn't installed, and those for the
+thumbnails of transparent videos when there is no `mpv` program, so a bare system won't produce false
+failures.
 
 ### Useful options
 
@@ -266,7 +267,10 @@ reader is present, rather than pretending to animate it.
 Rocky ship `/usr/share/qt6/qtlogging.ini` with `*.debug=false`, which silenced these commands
 because they printed through `qDebug()`. They now write to stdout.
 
-**Video plays but transparency renders black** — needs libmpv ≥ 0.38 (`background=none`). Older
-libmpv falls back to the pre-0.38 `alpha=yes` option automatically.
+**A transparent video plays on black** — for HEVC, libmpv has to be built with FFmpeg 9 or newer, as
+with older versions it never gets to see the alpha channel. On MSYS2, `pacman -Syu` brings it. For VP8 and
+VP9, FFmpeg needs `libvpx`. `mpv --version` names the version and `mpv --vd=help` lists the decoders.
+Any libmpv will do for the rest: with one before 0.38, qimgv uses the option `alpha=yes` of that time
+instead of `background=none`.
 
 **Stale build after switching branches** — `rm -rf build/dev && cmake --preset dev`.

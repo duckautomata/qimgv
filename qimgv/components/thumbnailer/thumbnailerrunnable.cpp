@@ -1,5 +1,6 @@
 #include "thumbnailerrunnable.h"
 #include "components/audiometa/audiometadata.h"
+#include <QDeadlineTimer>
 
 ThumbnailerRunnable::ThumbnailerRunnable(ThumbnailCache *_cache, QString _path, int _size, bool _crop, bool _force)
     : path(_path), size(_size), crop(_crop), force(_force), cache(_cache) {}
@@ -60,12 +61,20 @@ static bool coverSourceUnchanged(QImage const &thumbnail, QString const &audioPa
            thumbnail.text("coverSize") == QString::number(sidecar.size());
 }
 
+// Which mpv there is to make the thumbnail of a transparent video, by its date; nothing without one. Whether the
+// alpha channel comes out depends on the ffmpeg it was built with.
+static QString mpvModified() {
+    QFileInfo const mpv(settings->mpvBinary());
+    return mpv.isFile() ? QString::number(mpv.lastModified().toMSecsSinceEpoch()) : QString();
+}
+
 std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, QString path, int size, bool crop,
                                                          bool force) {
     DocumentInfo imgInfo(path);
     QString thumbnailId = generateIdString(path, size, crop);
     std::unique_ptr<QImage> image;
     bool const isAudio = imgInfo.type() == AUDIO;
+    QString const madeBy = imgInfo.videoAlpha() == VideoAlpha::None ? QString() : mpvModified();
     Thumbnail::Kind const kind = isAudio ? Thumbnail::Kind::Audio : Thumbnail::Kind::Generic;
 
     QString time = QString::number(imgInfo.lastModified().toMSecsSinceEpoch());
@@ -73,6 +82,9 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
     if(!force && cache) {
         image.reset(cache->readThumbnail(thumbnailId));
         if(image && (image->text("lastModified") != time || (isAudio && !coverSourceUnchanged(*image, path))))
+            image.reset(nullptr);
+        // Made by a version that showed all transparent videos on black, or by an mpv that still does.
+        if(image && image->text("mpvModified") != madeBy && !madeBy.isEmpty())
             image.reset(nullptr);
     }
 
@@ -84,7 +96,7 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
         std::pair<QImage *, QSize> pair;
         AudioCoverSource coverSource;
         if(imgInfo.type() == VIDEO)
-            pair = createVideoThumbnail(path, size, crop);
+            pair = createVideoThumbnail(path, size, crop, imgInfo.videoAlpha());
         else if(isAudio)
             pair = createAudioThumbnail(path, size, crop, &coverSource);
         else
@@ -108,6 +120,8 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
         image->setText("lastModified", time);
         if(isAudio)
             recordCoverSource(*image, coverSource);
+        if(!madeBy.isEmpty())
+            image->setText("mpvModified", madeBy);
 
         if(cache) {
             // save thumbnail if it makes sense
@@ -200,7 +214,8 @@ std::pair<QImage *, QSize> ThumbnailerRunnable::createThumbnail(QString path, co
     return std::make_pair(result, originalSize);
 }
 
-std::pair<QImage *, QSize> ThumbnailerRunnable::createVideoThumbnail(QString path, int size, bool squared) {
+std::pair<QImage *, QSize> ThumbnailerRunnable::createVideoThumbnail(QString path, int size, bool squared,
+                                                                     VideoAlpha alpha) {
     QImageReader reader;
     // Not named after the video: the strip and the folder view can both be making a thumbnail of it.
     QString tmpFilePath = settings->tmpDir() + QUuid::createUuid().toString(QUuid::Id128) + ".png";
@@ -208,16 +223,38 @@ std::pair<QImage *, QSize> ThumbnailerRunnable::createVideoThumbnail(QString pat
     tmpFilePathEsc.replace("%", "%%");
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
-    process.start(settings->mpvBinary(), QStringList() << "--start=30%"
-                                                       << "--frames=1"
-                                                       << "--aid=no"
-                                                       << "--sid=no"
-                                                       << "--no-config"
-                                                       << "--load-scripts=no"
-                                                       << "--no-terminal"
-                                                       << "--o=" + tmpFilePathEsc << path);
-    process.waitForFinished(8000);
-    process.close();
+    // For all attempts together, as closing the program waits for this.
+    QDeadlineTimer const deadline(8000);
+    auto const made = [&](QVariantMap const &options) {
+        if(deadline.hasExpired())
+            return false;
+        QStringList arguments = {"--start=30%", "--frames=1",        "--aid=no",      "--sid=no",
+                                 "--no-config", "--load-scripts=no", "--no-terminal", "--o=" + tmpFilePathEsc};
+        for(auto option = options.cbegin(); option != options.cend(); ++option)
+            arguments << QStringLiteral("--%1=%2").arg(option.key(), option.value().toString());
+        process.start(settings->mpvBinary(), arguments << path);
+        process.waitForFinished(static_cast<int>(deadline.remainingTime()));
+        process.close();
+        return QFile::exists(tmpFilePath);
+    };
+    QVariantMap options = mpvAlphaOptions(alpha);
+    options.remove("hwdec"); // the program decodes on the CPU by itself
+    if(alpha != VideoAlpha::None && alpha != VideoAlpha::HevcPremultiplied) {
+        // It converts all pictures on the way as well, which with an alpha channel can take longer than decoding them.
+        // The quick way does not get back the colours that have been multiplied by it, though.
+        options["sws-allow-zimg"] = "no";
+        options["sws-fast"] = "yes";
+    }
+    QVariantMap const ahead = options;
+    // The seconds ahead take long, and are not needed most of the time: a decoder that has just been started waits for
+    // a keyframe of the alpha channel. Only where none follows there is no picture without them.
+    options.remove("hr-seek-demuxer-offset");
+    bool done = made(options);
+    if(!done && ahead != options)
+        done = made(ahead);
+    // On black is better than not at all.
+    if(!done && alpha != VideoAlpha::None)
+        made({});
 
     reader.setFileName(tmpFilePath);
     reader.setFormat("png");

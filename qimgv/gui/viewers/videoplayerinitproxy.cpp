@@ -145,8 +145,8 @@ inline bool VideoPlayerInitProxy::initPlayer() {
     return true;
 }
 
-bool VideoPlayerInitProxy::showVideo(QString file) {
-    if(!initPlayer() || !player->showVideo(file))
+bool VideoPlayerInitProxy::showVideo(QString file, VideoAlpha alpha) {
+    if(!initPlayer() || !player->showVideo(file, alpha))
         return false;
     // Only now: the player has covered the previous file's frame, which mpv would otherwise visibly
     // re-lay out at the new file's zoom.
@@ -280,8 +280,8 @@ void VideoPlayerInitProxy::hide() {
 
 // Nothing else in the video path paints a background: this widget, VideoPlayerMpv
 // and MpvWidget are all WA_TranslucentBackground, and with mpv's "background=none"
-// the decoder now hands us genuinely transparent pixels for ProRes 4444 / VP9 /
-// AV1 alpha. Without this fill those pixels go all the way through the window and
+// the decoder now hands us genuinely transparent pixels for video with an alpha
+// channel. Without this fill those pixels go all the way through the window and
 // you see the desktop. The image path gets the equivalent from the graphics
 // scene's background brush.
 void VideoPlayerInitProxy::paintEvent(QPaintEvent *event) {

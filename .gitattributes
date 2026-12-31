@@ -40,6 +40,7 @@ CMakeLists.txt text
 *.spx        binary
 *.m4a        binary
 *.mp4        binary
+*.mov        binary
 *.wma        binary
 *.mka        binary
 *.mkv        binary
