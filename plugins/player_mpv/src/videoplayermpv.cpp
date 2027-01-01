@@ -41,10 +41,10 @@ void VideoPlayerMpv::setPlacement(Placement mode, double scale, double alignX, d
     m_mpv->setVideoPlacement(mpvOptionsFor(mode, scale, alignX, alignY));
 }
 
-bool VideoPlayerMpv::showVideo(QString file) {
+bool VideoPlayerMpv::showVideo(QString file, VideoAlpha alpha) {
     if(file.isEmpty())
         return false;
-    m_mpv->loadFile(file);
+    m_mpv->loadFile(file, alpha);
     setPaused(false);
     return true;
 }
@@ -55,7 +55,7 @@ void VideoPlayerMpv::seek(int pos) {
 }
 
 void VideoPlayerMpv::seekRelative(int pos) {
-    m_mpv->command(QVariantList() << "seek" << pos << "relative");
+    m_mpv->seekRelative(pos);
     // qDebug() << "seekRelative(): " << pos << " sec";
 }
 
@@ -69,7 +69,7 @@ void VideoPlayerMpv::frameStep() {
 }
 
 void VideoPlayerMpv::frameStepBack() {
-    m_mpv->command(QVariantList() << "frame-back-step");
+    m_mpv->frameStepBack();
 }
 
 void VideoPlayerMpv::stop() {

@@ -105,6 +105,236 @@ const char *audioSignature(const uchar *p, int n) {
 }
 
 // ---------------------------------------------------------------------------
+// HEVC with alpha
+// ---------------------------------------------------------------------------
+
+// The bits of a NAL unit, most significant first, without the bytes that only keep its start code unique.
+// Past the end it returns zeros and says so in ok().
+class NalBits {
+public:
+    NalBits(const uchar *nal, int len) {
+        for(int i = 0, zeros = 0; i < len; i++) {
+            const bool emulationPrevention = zeros >= 2 && nal[i] == 3;
+            zeros = nal[i] == 0 ? zeros + 1 : 0;
+            if(!emulationPrevention)
+                mBytes.append(char(nal[i]));
+        }
+    }
+
+    bool ok() const { return mPos <= mBytes.size() * qint64(8); }
+
+    quint32 bits(int n) {
+        quint32 value = 0;
+        for(; n > 0; n--, mPos++) {
+            const qint64 byte = mPos / 8;
+            const int bit = byte < mBytes.size() ? uchar(mBytes[byte]) >> (7 - mPos % 8) & 1 : 0;
+            value = value << 1 | quint32(bit);
+        }
+        return value;
+    }
+    bool flag() { return bits(1); }
+    void skip(qint64 n) { mPos += n; }
+    void align() { mPos = (mPos + 7) / 8 * 8; }
+
+    // Exp-Golomb: as many zeros as there are bits after the leading one.
+    quint32 ue() {
+        int zeros = 0;
+        while(ok() && zeros < 32 && !flag())
+            zeros++;
+        return zeros == 0 || zeros >= 32 ? 0 : (1u << zeros) - 1 + bits(zeros);
+    }
+
+private:
+    QByteArray mBytes;
+    qint64 mPos = 0;
+};
+
+// profile_tier_level(): the general profile, unless left out, and level, then those of the sub-layers.
+void skipProfileTierLevel(NalBits &in, bool profilePresent, int maxSubLayersMinus1) {
+    in.skip((profilePresent ? 88 : 0) + 8);
+    bool subProfile[8] = {}, subLevel[8] = {};
+    for(int i = 0; i < maxSubLayersMinus1; i++) {
+        subProfile[i] = in.flag();
+        subLevel[i] = in.flag();
+    }
+    if(maxSubLayersMinus1 > 0)
+        in.skip(2 * (8 - maxSubLayersMinus1));
+    for(int i = 0; i < maxSubLayersMinus1; i++)
+        in.skip((subProfile[i] ? 88 : 0) + (subLevel[i] ? 8 : 0));
+}
+
+// What a video parameter set announces next to the picture: 0 nothing, 1 an alpha channel, 2 a depth map. The
+// second view of spatial video (MV-HEVC) is announced the same way and must not pass for one of these. More than
+// one layer next to the picture is more than ffmpeg decodes.
+quint32 vpsAuxiliaryLayer(const uchar *nal, int len) {
+    NalBits in(nal, len);
+    in.skip(16 + 4); // NAL unit header, vps_video_parameter_set_id
+    const bool baseLayerInternal = in.flag();
+    in.skip(1); // vps_base_layer_available_flag
+    const int maxLayersMinus1 = int(in.bits(6));
+    const int maxSubLayersMinus1 = int(in.bits(3));
+    in.skip(1 + 16); // vps_temporal_id_nesting_flag, vps_reserved_0xffff_16bits
+    if(maxLayersMinus1 != 1 || maxSubLayersMinus1 > 6)
+        return 0;
+    skipProfileTierLevel(in, true, maxSubLayersMinus1);
+    for(int i = in.flag() ? 0 : maxSubLayersMinus1; i <= maxSubLayersMinus1; i++) {
+        in.ue(); // vps_max_dec_pic_buffering_minus1
+        in.ue(); // vps_max_num_reorder_pics
+        in.ue(); // vps_max_latency_increase_plus1
+    }
+    const int maxLayerId = int(in.bits(6));
+    const quint32 layerSetsMinus1 = in.ue();
+    if(!in.ok() || layerSetsMinus1 > 1023)
+        return 0;
+    in.skip(qint64(layerSetsMinus1) * (maxLayerId + 1)); // layer_id_included_flag
+    if(in.flag()) {                                      // vps_timing_info_present_flag
+        in.skip(32 + 32);
+        if(in.flag()) // vps_poc_proportional_to_timing_flag
+            in.ue();
+        if(in.ue() > 0) // vps_num_hrd_parameters: no encoder writes them, and they are long to step over
+            return 0;
+    }
+    if(!in.flag()) // vps_extension_flag
+        return 0;
+
+    in.align();
+    if(baseLayerInternal)
+        skipProfileTierLevel(in, false, maxSubLayersMinus1);
+    // What the layers differ in: depth, view, quality, purpose, ... The numbers for the second one follow, unless
+    // they are to be taken from its layer id, which no encoder does.
+    const bool splitting = in.flag();
+    const quint32 dimensions = in.bits(16);
+    constexpr quint32 kAuxiliary = 1 << (15 - 3);
+    if(splitting || !(dimensions & kAuxiliary))
+        return 0;
+    const int count = std::popcount(dimensions), auxiliaryAt = std::popcount(dimensions >> (16 - 3));
+    int ahead = 0, length = 0;
+    for(int i = 0; i < count; i++) {
+        const int bits = int(in.bits(3)) + 1; // dimension_id_len_minus1
+        if(i < auxiliaryAt)
+            ahead += bits;
+        else if(i == auxiliaryAt)
+            length = bits;
+    }
+    if(in.flag()) // vps_nuh_layer_id_present_flag
+        in.skip(6);
+    in.skip(ahead);
+    const quint32 purpose = in.bits(length);
+    return in.ok() ? purpose : 0;
+}
+
+// Whether an SEI message on the alpha channel says that the colours have been multiplied by it.
+bool seiSaysPremultiplied(const uchar *nal, int len) {
+    NalBits in(nal, len);
+    in.skip(16); // NAL unit header
+    while(in.ok()) {
+        quint32 type = 0, size = 0, byte;
+        do
+            type += byte = in.bits(8);
+        while(byte == 0xFF && in.ok());
+        do
+            size += byte = in.bits(8);
+        while(byte == 0xFF && in.ok());
+        if(type == 165) {
+            const bool cancelled = in.flag();
+            return in.bits(3) == 1 && !cancelled && in.ok();
+        }
+        in.skip(qint64(size) * 8);
+    }
+    return false;
+}
+
+// What the setup of a track says about its alpha channel.
+class HevcSetup {
+public:
+    // Arrays of parameter sets, each NAL unit with its length ahead of it: the last part of an MP4 'hvcC' or 'lhvC'
+    // box and of a Matroska CodecPrivate, which is the same as 'hvcC'. `pos` is where their number is.
+    void read(Source &src, qint64 pos, qint64 end) {
+        uchar arrays = 0;
+        if(pos >= end || !src.read(pos++, &arrays, 1))
+            return;
+        for(int i = 0; i < arrays; i++) {
+            uchar h[3];
+            if(end - pos < 3 || !src.read(pos, h, sizeof h))
+                return;
+            pos += 3;
+            for(int n = qFromBigEndian<quint16>(h + 1); n > 0; n--) {
+                uchar size[2], nal[256] = {};
+                if(!src.visit() || end - pos < 2 || !src.read(pos, size, sizeof size))
+                    return;
+                const int len = qFromBigEndian<quint16>(size);
+                const int have =
+                    src.readSome(pos + 2, nal, int(qMin<qint64>(qMin<qint64>(len, sizeof nal), end - pos - 2)));
+                add(h[0] & 0x3F, nal, have);
+                pos += 2 + len;
+            }
+        }
+    }
+
+    // The first picture, for what the setup leaves open. Encoders repeat the parameter sets there, which helps where
+    // ffmpeg has lost those in the setup, and some say only there what the colours are. And it shows whether the alpha
+    // channel is there at all: mkvmerge puts it into blocks of its own, where ffmpeg does not find it.
+    // Each NAL unit has its length ahead of it, in as many bytes as 'hvcC' says.
+    void readPicture(Source &src, qint64 pos, qint64 end, qint64 hvcC) {
+        uchar lengthSize = 0;
+        if(!src.read(hvcC + 21, &lengthSize, 1))
+            return;
+        lengthSize = (lengthSize & 3) + 1;
+        bool slices = false;
+        while(src.visit()) {
+            if(end - pos <= lengthSize) {
+                mApart = slices;
+                return;
+            }
+            uchar size[4] = {}, nal[256] = {};
+            if(!src.read(pos, size + 4 - lengthSize, lengthSize))
+                return;
+            const qint64 len = qFromBigEndian<quint32>(size);
+            pos += lengthSize;
+            const int have = src.readSome(pos, nal, int(qMin<qint64>(qMin<qint64>(len, sizeof nal), end - pos)));
+            if(have < 2)
+                return;
+            const int type = nal[0] >> 1 & 0x3F;
+            if(type >= 32)
+                add(type, nal, have);
+            else if(layerOf(nal) > 0)
+                return;
+            else
+                slices = true;
+            pos += len;
+        }
+    }
+
+    VideoAlpha alpha() const {
+        if(mAuxiliary == 0)
+            return VideoAlpha::None;
+        // ffmpeg's decoder takes every layer for an alpha channel.
+        if(mAuxiliary != 1 || !mHasSps || !mHasPps || mApart)
+            return VideoAlpha::HevcLost;
+        return mPremultiplied ? VideoAlpha::HevcPremultiplied : VideoAlpha::Hevc;
+    }
+
+private:
+    static int layerOf(const uchar *nal) { return (nal[0] & 1) << 5 | nal[1] >> 3; }
+
+    void add(int type, const uchar *nal, int len) {
+        const int layer = layerOf(nal);
+        if(type == 32) // video parameter set
+            mAuxiliary = qMax(mAuxiliary, vpsAuxiliaryLayer(nal, len));
+        else if(type == 33) // sequence parameter set
+            mHasSps = mHasSps || layer > 0;
+        else if(type == 34) // picture parameter set
+            mHasPps = mHasPps || layer > 0;
+        else if(type == 39) // supplemental enhancement information
+            mPremultiplied = mPremultiplied || seiSaysPremultiplied(nal, len);
+    }
+
+    quint32 mAuxiliary = 0;
+    bool mHasSps = false, mHasPps = false, mPremultiplied = false;
+    bool mApart = false; // the alpha channel is not where its picture is
+};
+
+// ---------------------------------------------------------------------------
 // ID3v2
 // ---------------------------------------------------------------------------
 
@@ -199,8 +429,20 @@ constexpr quint32 kSeekId = 0x53AB;
 constexpr quint32 kSeekPosition = 0x53AC;
 constexpr quint32 kTracks = 0x1654AE6B;
 constexpr quint32 kTrackEntry = 0xAE;
+constexpr quint32 kTrackNumber = 0xD7;
 constexpr quint32 kTrackType = 0x83;
+constexpr quint32 kCodecId = 0x86;
+constexpr quint32 kCodecPrivate = 0x63A2;
+constexpr quint32 kVideoSettings = 0xE0;
+constexpr quint32 kAlphaMode = 0x53C0;
 constexpr quint32 kCluster = 0x1F43B675;
+constexpr quint32 kSimpleBlock = 0xA3;
+constexpr quint32 kBlockGroup = 0xA0;
+constexpr quint32 kBlock = 0xA1;
+constexpr quint32 kBlockAdditions = 0x75A1;
+constexpr quint32 kBlockMore = 0xA6;
+constexpr quint32 kBlockAddId = 0xEE;
+constexpr quint32 kBlockAdditional = 0xA5;
 
 struct Element {
     quint32 id = 0;
@@ -290,9 +532,162 @@ qint64 seekTarget(Source &src, const Element &seekHead, qint64 segmentData, qint
     return found;
 }
 
+// A block starts with the number of its track, written like the size of an element, two bytes of time and one of
+// flags. Moves the start of the block past them. 0 is no track.
+quint64 takeTrack(Source &src, Element &block) {
+    uchar b[8] = {};
+    const int n = src.readSome(block.data, b, static_cast<int>(qMin<qint64>(block.end - block.data, sizeof b)));
+    const int len = std::countl_zero(b[0]) + 1;
+    if(len > n)
+        return 0;
+    quint64 track = b[0] & 0xFF >> len;
+    for(int i = 1; i < len; i++)
+        track = track << 8 | b[i];
+    block.data = qMin(block.data + len + 3, block.end);
+    return track;
+}
+
+// A picture and what comes with it.
+struct Picture {
+    Element data, additions;
+};
+
+// Calls visit(picture) for each picture of a track in [begin, end) until it returns false. It walks into the clusters
+// and not from one to the next, as those of a live recording do not say where they end. Sound may have started
+// first, in clusters of its own.
+template<typename Visit>
+void forEachPicture(Source &src, qint64 begin, qint64 end, quint64 track, Visit visit) {
+    Element e;
+    for(qint64 pos = begin; pos < end && src.visit() && readElement(src, pos, end, e);
+        pos = e.id == kCluster ? e.data : e.end) {
+        Picture picture;
+        quint64 number = 0;
+        if(e.id == kSimpleBlock) {
+            picture.data = e;
+            number = takeTrack(src, picture.data);
+        } else if(e.id == kBlockGroup) {
+            forEachElement(src, e.data, e.end, [&](const Element &part) {
+                if(part.id == kBlock) {
+                    picture.data = part;
+                    number = takeTrack(src, picture.data);
+                } else if(part.id == kBlockAdditions) {
+                    picture.additions = part;
+                }
+                return !picture.data.id || !picture.additions.id;
+            });
+        }
+        if(picture.data.id && number == track && !visit(picture))
+            return;
+    }
+}
+
+// Whether something starts like a keyframe of VP8 or VP9, by the three bytes that all of them have.
+bool isKeyframe(Source &src, const Element &data, bool vp8) {
+    uchar b[6] = {};
+    src.readSome(data.data, b, static_cast<int>(qMin<qint64>(data.end - data.data, sizeof b)));
+    if(vp8)
+        return b[3] == 0x9D && b[4] == 0x01 && b[5] == 0x2A;
+    // They follow 8 bits, or 9 in the highest profile.
+    const int behind = b[0] >> 4 == 0xB ? 7 : 8;
+    return (qFromBigEndian<quint32>(b + 1) >> behind & 0xFFFFFF) == 0x498342;
+}
+
+// BlockAdditions has one BlockMore for each thing that comes with a picture. The one with the ID 1, which is
+// also the one without any, is the alpha channel. Older versions of mkvmerge left out other IDs as well, such as
+// that of HDR10+ metadata, and libvpx shows nothing of a video if it gets that for an alpha channel.
+bool holdsAlpha(Source &src, const Element &blockAdditions, bool vp8) {
+    bool alpha = false;
+    forEachElement(src, blockAdditions.data, blockAdditions.end, [&](const Element &more) {
+        if(more.id != kBlockMore)
+            return true;
+        quint64 id = 1;
+        Element data;
+        forEachElement(src, more.data, more.end, [&](const Element &e) {
+            if(e.id == kBlockAddId)
+                readUnsigned(src, e, id);
+            else if(e.id == kBlockAdditional)
+                data = e;
+            return true;
+        });
+        alpha = id == 1 && isKeyframe(src, data, vp8);
+        return !alpha;
+    });
+    return alpha;
+}
+
+// Whether VP9 has a keyframe where its alpha channel has none, which is what ffmpeg does at a cut with "-deadline
+// realtime". Muxers start a cluster with each keyframe of the picture, so a look at the next ones shows it, if there is
+// a cut in the first half minute or so. That the first one starts with both is known.
+bool keyframesApart(Source &src, const Element &segment, quint64 track) {
+    constexpr int kMaxClusters = 16;
+    int clusters = 0;
+    bool apart = false;
+    forEachElement(src, segment.data, segment.end, [&](const Element &cluster) {
+        if(cluster.id != kCluster || ++clusters == 1)
+            return true;
+        forEachPicture(src, cluster.data, cluster.end, track, [&](const Picture &picture) {
+            apart = picture.additions.id && !holdsAlpha(src, picture.additions, false) &&
+                    isKeyframe(src, picture.data, false);
+            return false;
+        });
+        return !apart && clusters < kMaxClusters;
+    });
+    return apart;
+}
+
+// VP8 and VP9 keep the alpha channel next to each picture. AlphaMode is there to announce it, but Chrome and Edge
+// set that for everything they record, and not everyone else does. For HEVC it is in the stream itself.
+VideoAlpha trackAlpha(Source &src, const Element &segment, const Element &entry) {
+    char codec[32] = {};
+    quint64 number = 0, alphaMode = 0;
+    Element codecPrivate;
+    forEachElement(src, entry.data, entry.end, [&](const Element &e) {
+        if(e.id == kTrackNumber) {
+            readUnsigned(src, e, number);
+        } else if(e.id == kCodecId) {
+            src.readSome(e.data, codec, int(qMin<qint64>(e.end - e.data, sizeof codec - 1)));
+        } else if(e.id == kCodecPrivate) {
+            codecPrivate = e;
+        } else if(e.id == kVideoSettings) {
+            forEachElement(src, e.data, e.end, [&](const Element &setting) {
+                return setting.id != kAlphaMode || !readUnsigned(src, setting, alphaMode);
+            });
+        }
+        return true;
+    });
+    const QByteArrayView id(codec);
+    const bool vp8 = id == "V_VP8";
+    if(vp8 || id == "V_VP9") {
+        // Without a single picture that is all there is to go by.
+        bool alpha = alphaMode == 1;
+        // A video that was cut without encoding it again starts with a keyframe of the picture. That of the alpha
+        // channel can come later, as ffmpeg's VP8 has them apart.
+        int left = vp8 ? 16 : 1;
+        forEachPicture(src, segment.data, segment.end, number, [&](const Picture &picture) {
+            alpha = holdsAlpha(src, picture.additions, vp8);
+            return !alpha && picture.additions.id && --left > 0;
+        });
+        if(!alpha)
+            return VideoAlpha::None;
+        if(vp8)
+            return VideoAlpha::Vp8;
+        return keyframesApart(src, segment, number) ? VideoAlpha::Vp9Apart : VideoAlpha::Vp9;
+    }
+    HevcSetup setup;
+    if(id == "V_MPEGH/ISO/HEVC")
+        setup.read(src, codecPrivate.data + 22, codecPrivate.end);
+    if(setup.alpha() != VideoAlpha::None) {
+        forEachPicture(src, segment.data, segment.end, number, [&](const Picture &picture) {
+            setup.readPicture(src, picture.data.data, picture.data.end, codecPrivate.data);
+            return false;
+        });
+    }
+    return setup.alpha();
+}
+
 // TrackType 1 is video and 2 audio; 3 is "complex", a combined stream, which may hold pictures. Cover art
 // lives in Attachments, not here, so an audio file with a cover has no video track.
-Kind tracksKind(Source &src, const Element &tracks) {
+void readTracks(Source &src, const Element &segment, const Element &tracks, Result &result) {
     bool audio = false, video = false;
     forEachElement(src, tracks.data, tracks.end, [&](const Element &entry) {
         if(entry.id == kTrackEntry) {
@@ -306,10 +701,12 @@ Kind tracksKind(Source &src, const Element &tracks) {
                 }
                 return false;
             });
+            if(video)
+                result.alpha = trackAlpha(src, segment, entry);
         }
         return !video;
     });
-    return video ? Kind::Video : audio ? Kind::Audio : Kind::Unknown;
+    result.kind = video ? Kind::Video : audio ? Kind::Audio : Kind::Unknown;
 }
 
 // EBML header, then the Segment, whose Tracks element lists every track. Muxers put Tracks ahead of the
@@ -337,7 +734,7 @@ Result probeMatroska(Source &src) {
     bool tracksFound = false;
     forEachElement(src, segment.data, segment.end, [&](const Element &e) {
         if(e.id == kTracks) {
-            result.kind = tracksKind(src, e);
+            readTracks(src, segment, e, result);
             tracksFound = true;
             return false;
         }
@@ -356,7 +753,7 @@ Result probeMatroska(Source &src) {
     if(tracksAt < 0 && nextSeekHeadAt >= 0 && readElement(src, nextSeekHeadAt, segment.end, e) && e.id == kSeekHead)
         tracksAt = seekTarget(src, e, segment.data, segment.end, kTracks);
     if(tracksAt >= 0 && readElement(src, tracksAt, segment.end, e) && e.id == kTracks)
-        result.kind = tracksKind(src, e);
+        readTracks(src, segment, e, result);
     return result;
 }
 
@@ -408,7 +805,68 @@ void forEachBox(Source &src, qint64 begin, qint64 end, Visit visit) {
 struct Track {
     quint32 handler = 0;
     bool enabled = true;
+    Box media;
 };
+
+// The first box of that type in [begin, end), or an empty one.
+Box findBox(Source &src, qint64 begin, qint64 end, quint32 type) {
+    Box found;
+    forEachBox(src, begin, end, [&](const Box &box) {
+        if(box.type == type)
+            found = box;
+        return box.type != type;
+    });
+    return found;
+}
+
+// The first sample of a track, which is at the start of its first chunk. A fragmented file names none here.
+Box firstSample(Source &src, const Box &stbl) {
+    uchar chunk[8] = {}, sizes[16] = {};
+    forEachBox(src, stbl.data, stbl.end, [&](const Box &box) {
+        // Version and flags, the number of chunks, and where each of them is.
+        const qint64 len = box.end - box.data;
+        if(box.type == fourcc("stco") && len >= 12)
+            src.read(box.data + 8, chunk + 4, 4);
+        else if(box.type == fourcc("co64") && len >= 16)
+            src.read(box.data + 8, chunk, 8);
+        // Version and flags, the size of all samples or else 0, their number, and then the size of each.
+        else if(box.type == fourcc("stsz"))
+            src.readSome(box.data, sizes, int(qMin<qint64>(len, sizeof sizes)));
+        return true;
+    });
+    const quint64 at = qFromBigEndian<quint64>(chunk);
+    const quint32 all = qFromBigEndian<quint32>(sizes + 4), first = qFromBigEndian<quint32>(sizes + 12);
+    if(at == 0 || at >= quint64(src.size()))
+        return {};
+    return {0, qint64(at), qMin(src.size(), qint64(at) + (all ? all : first))};
+}
+
+// mdia/minf/stbl/stsd describes the samples, one entry per codec setup: a video that was joined from two has one for
+// each. After the 78 bytes every picture entry starts with come boxes of its own, for HEVC with the parameter sets.
+// Those of a second layer may be apart.
+VideoAlpha trackAlpha(Source &src, const Box &mdia) {
+    const Box minf = findBox(src, mdia.data, mdia.end, fourcc("minf"));
+    const Box stbl = findBox(src, minf.data, minf.end, fourcc("stbl"));
+    const Box stsd = findBox(src, stbl.data, stbl.end, fourcc("stsd"));
+    HevcSetup setup;
+    bool first = true;
+    // Behind version and flags, and the number of entries.
+    forEachBox(src, stsd.data + 8, stsd.end, [&](const Box &entry) {
+        const Box hvcc = findBox(src, entry.data + 78, entry.end, fourcc("hvcC"));
+        const Box lhvc = findBox(src, entry.data + 78, entry.end, fourcc("lhvC"));
+        setup = {};
+        setup.read(src, hvcc.data + 22, hvcc.end);
+        setup.read(src, lhvc.data + 5, lhvc.end);
+        // The first sample goes with the first entry.
+        if(first && setup.alpha() != VideoAlpha::None) {
+            const Box sample = firstSample(src, stbl);
+            setup.readPicture(src, sample.data, sample.end, hvcc.data);
+        }
+        first = false;
+        return setup.alpha() == VideoAlpha::None;
+    });
+    return setup.alpha();
+}
 
 // trak/tkhd carries the enabled flag, trak/mdia/hdlr the handler type: 'vide', 'soun', 'text', ...
 Track readTrack(Source &src, const Box &trak) {
@@ -419,6 +877,7 @@ Track readTrack(Source &src, const Box &trak) {
             if(box.end - box.data >= 4 && src.read(box.data, versionAndFlags, 4))
                 track.enabled = versionAndFlags[3] & 0x01;
         } else if(box.type == fourcc("mdia")) {
+            track.media = box;
             forEachBox(src, box.data, box.end, [&](const Box &child) {
                 if(child.type != fourcc("hdlr"))
                     return true;
@@ -436,17 +895,19 @@ Track readTrack(Source &src, const Box &trak) {
 
 // Any enabled video track makes it a video. A disabled one does not: that is how chapter images in audiobooks
 // and podcasts are stored, and players do not show them as video.
-Kind moovKind(Source &src, const Box &moov) {
+void readMoov(Source &src, const Box &moov, Result &result) {
     bool audio = false, video = false;
     forEachBox(src, moov.data, moov.end, [&](const Box &box) {
         if(box.type == fourcc("trak")) {
             const Track track = readTrack(src, box);
             video = video || (track.handler == fourcc("vide") && track.enabled);
             audio = audio || track.handler == fourcc("soun");
+            if(video)
+                result.alpha = trackAlpha(src, track.media);
         }
         return !video;
     });
-    return video ? Kind::Video : audio ? Kind::Audio : Kind::Unknown;
+    result.kind = video ? Kind::Video : audio ? Kind::Audio : Kind::Unknown;
 }
 
 // Audio-only brands settle it from the ftyp box. Otherwise the tracks do, wherever moov is: writers that do not
@@ -487,7 +948,7 @@ Result probeIsoBmff(Source &src) {
     forEachBox(src, 0, src.size(), [&](const Box &box) {
         if(box.type != fourcc("moov"))
             return true;
-        result.kind = moovKind(src, box);
+        readMoov(src, box, result);
         return false;
     });
     return result;

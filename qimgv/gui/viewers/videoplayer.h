@@ -4,12 +4,13 @@
 #include <QColor>
 #include <QPixmap>
 #include <QSize>
+#include "videoalpha.h"
 
 class VideoPlayer : public QWidget {
     Q_OBJECT
 public:
     explicit VideoPlayer(QWidget *parent = nullptr);
-    virtual bool showVideo(QString file) = 0;
+    virtual bool showVideo(QString file, VideoAlpha alpha) = 0;
     virtual void seek(int pos) = 0;
     virtual void seekRelative(int pos) = 0;
     virtual void pauseResume() = 0;

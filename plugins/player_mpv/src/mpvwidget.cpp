@@ -1,6 +1,7 @@
 #include "mpvwidget.h"
 #include <QResizeEvent>
 #include <stdexcept>
+#include <utility>
 
 // Qt does not pull in a GL header that guarantees this constant on every
 // platform/driver combination, and we only need the one value.
@@ -41,9 +42,17 @@ static bool setMpvDoubleAsync(mpv_handle *mpv, uint64_t reply, const char *name,
     return true;
 }
 
-// reply_userdata of the asynchronous video-out-params query, and of placement sets.
+// reply_userdata of the asynchronous video-out-params query, of placement sets, and of the queries for a video with
+// alpha: its frame rate, and whether there is a picture. The last one gets the playlist entry id added.
 static constexpr uint64_t kVideoSizeReply = 1;
 static constexpr uint64_t kPlacementReply = 2;
+static constexpr uint64_t kFrameRateReply = 3;
+static constexpr uint64_t kPictureReply = 10;
+
+// Whether seeks start ahead of their place in such a video.
+static bool seeksAhead(VideoAlpha alpha) {
+    return mpvAlphaOptions(alpha).contains("hr-seek-demuxer-offset");
+}
 
 static void wakeup(void *ctx) {
     QMetaObject::invokeMethod((MpvWidget *)ctx, "on_mpv_events", Qt::QueuedConnection);
@@ -60,7 +69,7 @@ static void *get_proc_address(void *ctx, const char *name) {
 QSurfaceFormat MpvWidget::surfaceFormat() {
     QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
     // An alpha channel in the framebuffer is what lets mpv hand us
-    // premultiplied transparent pixels for ProRes 4444 / VP9 / AV1 alpha.
+    // premultiplied transparent pixels for video with an alpha channel.
     fmt.setAlphaBufferSize(8);
     fmt.setRedBufferSize(8);
     fmt.setGreenBufferSize(8);
@@ -85,9 +94,10 @@ MpvWidget::MpvWidget(QWidget *parent, Qt::WindowFlags f) : QOpenGLWidget(parent,
     // setMpvOption(mpv, "msg-level", "all=v");
     setMpvOption(mpv, "vo", "libmpv");
 
-    // Preserve the alpha channel when the codec provides one, so ProRes 4444,
-    // VP9/AV1 with alpha and transparent WebM composite against the app
-    // background instead of rendering over black. No cost for opaque video.
+    // Preserve the alpha channel when the decoder provides one, so that such a
+    // video composites against the app background instead of rendering over
+    // black. No cost for opaque video. For some codecs mpv needs to be told to
+    // use a decoder that does provide it, see videoalpha.h.
     //
     // mpv renamed this in 0.38: "alpha=yes" became "background=none". Try the
     // current name first and fall back, so we work against old and new libmpv.
@@ -107,6 +117,11 @@ MpvWidget::MpvWidget(QWidget *parent, Qt::WindowFlags f) : QOpenGLWidget(parent,
     // matters for H.265 / AV1 where a broken driver path is worse than CPU
     // decoding.
     mpv::qt::set_property(mpv, "hwdec", "auto-safe");
+
+    // Since version 9 ffmpeg gives mpv the alpha channel of HEVC. This is "9.1" or "n9.1", and no number for a build
+    // of the day.
+    const int ffmpeg = getProperty("ffmpeg-version").toString().section('.', 0, 0).remove('n').toInt();
+    mHevcAlpha = ffmpeg == 0 || ffmpeg >= 9;
 
     // Loop video
     setRepeat(true);
@@ -131,19 +146,32 @@ void MpvWidget::command(const QVariant &params) {
     mpv::qt::command(mpv, params);
 }
 
-void MpvWidget::loadFile(const QString &file) {
+void MpvWidget::loadFile(const QString &file, VideoAlpha alpha) {
     // Armed before the command, and events only reach us through the queued on_mpv_events(), so no
     // event for the new file can slip in first. update() repaints the retained framebuffer now rather
     // than on mpv's next frame.
     mCover.arm();
     mHoldCover = false;
     update();
-    const QVariant result = mpv::qt::command(mpv, QStringList() << "loadfile" << file);
+    // Rather let the graphics card decode it then.
+    if(!mHevcAlpha && alpha >= VideoAlpha::Hevc)
+        alpha = VideoAlpha::None;
+    mFile = file;
+    mAlpha = alpha;
+    mEntryId = StaleFrameCover::kNoEntry;
+    mLength = 0;
+    // Named arguments: the position of "options" moved in mpv 0.38. They hold for this file only.
+    QVariantMap load{{"name", "loadfile"}, {"url", file}};
+    const QVariantMap options = mpvAlphaOptions(alpha);
+    if(!options.isEmpty())
+        load.insert("options", options);
+    const QVariant result = mpv::qt::command(mpv, load);
     // On failure stay covered: there is nothing of this file to show, and mpv does not ask for a
     // repaint when it drops the old frame.
     if(!mpv::qt::is_error(result)) {
         const QVariant anyEntry = QVariant::fromValue(qlonglong(StaleFrameCover::kAnyEntry));
-        mCover.setEntryId(result.toMap().value("playlist_entry_id", anyEntry).toLongLong());
+        mEntryId = result.toMap().value("playlist_entry_id", anyEntry).toLongLong();
+        mCover.setEntryId(mEntryId);
     }
 }
 
@@ -151,8 +179,30 @@ void MpvWidget::stop() {
     // mpv drops its frame on stop without asking for a repaint, so the widget would keep showing it.
     mCover.arm();
     mHoldCover = false;
+    mAlpha = VideoAlpha::None;
     update();
     command(QVariantList() << "stop");
+}
+
+void MpvWidget::seekRelative(int seconds) {
+    // In such a video mpv starts some seconds ahead of the place asked for. If that is far behind the end, this can
+    // still be too late for the last keyframe of the alpha channel. Hence no farther than the end.
+    if(seeksAhead(mAlpha) && mLength > 0 && getProperty("time-pos").toDouble() + seconds > mLength)
+        command(QVariantList() << "seek" << mLength << "absolute");
+    else
+        command(QVariantList() << "seek" << seconds << "relative");
+}
+
+void MpvWidget::frameStepBack() {
+    // Without a picture of this file there is nothing to step back from.
+    if(mCover.covered())
+        return;
+    // Before its very first picture mpv crashes on this, as it reads the last entry of an empty list (0.40 and newer).
+    // It can know the size of that picture long before, so that is no sign of it. Asked only until there has been one,
+    // as the window waits for every answer.
+    mHadPicture = mHadPicture || !mpv::qt::is_error(getProperty("video-frame-info"));
+    if(mHadPicture)
+        command(QVariantList() << "frame-back-step");
 }
 
 void MpvWidget::setVideoPlacement(MpvPlacementOptions const &placement) {
@@ -274,12 +324,12 @@ void MpvWidget::paintGL() {
     }
 
     // With "background=none" mpv leaves genuinely transparent pixels wherever
-    // the video carries alpha (ProRes 4444, VP9/AV1 alpha, transparent WebM).
-    // Qt hands this widget's alpha straight to the translucent top-level
-    // window, so those pixels show the user's desktop rather than qimgv --
-    // and painting a background on an ancestor widget does not help, because
-    // the GL content is not blended against the backing store. It has to be
-    // composited here, under what mpv just drew, while we still own the alpha.
+    // the video has them. Qt hands this widget's alpha straight to the
+    // translucent top-level window, so those pixels show the user's desktop
+    // rather than qimgv -- and painting a background on an ancestor widget does
+    // not help, because the GL content is not blended against the backing
+    // store. It has to be composited here, under what mpv just drew, while we
+    // still own the alpha.
     painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
     // Each DestinationOver pass goes underneath everything already drawn, so
     // the grid slides between mpv's output and the background: it appears only
@@ -314,6 +364,7 @@ void MpvWidget::handle_mpv_event(mpv_event *event) {
         } else if(strcmp(prop->name, "duration") == 0) {
             if(prop->format == MPV_FORMAT_DOUBLE) {
                 double time = *reinterpret_cast<double *>(prop->data);
+                mLength = mLength == 0 ? time : -1;
                 emit durationChanged(static_cast<int>(time));
             }
         } else if(strcmp(prop->name, "pause") == 0) {
@@ -326,15 +377,29 @@ void MpvWidget::handle_mpv_event(mpv_event *event) {
         // No payload before libmpv 0.33; that is also when loadfile reports no entry id (kAnyEntry).
         auto startFile = reinterpret_cast<mpv_event_start_file *>(event->data);
         mCover.onStartFile(startFile ? startFile->playlist_entry_id : StaleFrameCover::kAnyEntry);
+        // The length of the file before may have come in after loadFile(). From here on it is this one's.
+        mLength = 0;
         break;
     }
     case MPV_EVENT_END_FILE: {
+        auto const endFile = reinterpret_cast<mpv_event_end_file *>(event->data);
+        auto const reason = endFile->reason;
+        // Of a file that has been replaced meanwhile, as the ids only go up.
+        if(endFile->playlist_entry_id < mEntryId)
+            break;
+        const bool hadAlpha = std::exchange(mAlpha, VideoAlpha::None) != VideoAlpha::None;
+        // A decoder that brings out the alpha channel may know fewer formats. Then better on black than not at all.
+        if(reason == MPV_END_FILE_REASON_ERROR && hadAlpha)
+            loadFile(mFile, VideoAlpha::None);
         // Also one that cannot be played, but not one that another file or stop() has replaced.
-        auto const reason = reinterpret_cast<mpv_event_end_file *>(event->data)->reason;
-        if(reason == MPV_END_FILE_REASON_EOF || reason == MPV_END_FILE_REASON_ERROR)
+        else if(reason == MPV_END_FILE_REASON_EOF || reason == MPV_END_FILE_REASON_ERROR)
             emit playbackFinished();
         break;
     }
+    case MPV_EVENT_FILE_LOADED:
+        if(seeksAhead(mAlpha))
+            mpv_get_property_async(mpv, kFrameRateReply, "container-fps", MPV_FORMAT_DOUBLE);
+        break;
     case MPV_EVENT_VIDEO_RECONFIG:
         requestVideoSize();
         break;
@@ -343,6 +408,18 @@ void MpvWidget::handle_mpv_event(mpv_event *event) {
             onVideoSizeReply(event);
             if(mCover.onSizeReply())
                 onVideoSettled();
+        } else if(event->reply_userdata == kFrameRateReply && seeksAhead(mAlpha)) {
+            // By the 128 pictures between keyframes of the alpha channel, see mpvAlphaOptions(), and some more, as
+            // they can last longer than the file says. Less than the 6 s only at 60 a second: ffmpeg also writes 50,
+            // 100 or 1000 for uneven times, as in a GIF or a recording, where the pictures are far fewer.
+            // The 6 s are set as well: the answer for the file before may have come in after loadFile().
+            const auto rate = static_cast<mpv_event_property *>(event->data);
+            const double fps = event->error < 0 ? 0 : *static_cast<double *>(rate->data);
+            const double lead = fps > 0 && (fps < 30 || qRound(fps) == 60) ? 180 / fps : 6;
+            setMpvDoubleAsync(mpv, 0, "file-local-options/hr-seek-demuxer-offset", lead);
+        } else if(event->reply_userdata == kPictureReply + uint64_t(mEntryId) && mAlpha != VideoAlpha::None &&
+                  event->error == MPV_ERROR_PROPERTY_UNAVAILABLE) {
+            loadFile(mFile, VideoAlpha::None);
         }
         break;
     case MPV_EVENT_SET_PROPERTY_REPLY:
@@ -375,6 +452,9 @@ void MpvWidget::handle_mpv_event(mpv_event *event) {
 
 // The cover is down: the new file's first frame is about to show, and its size is known.
 void MpvWidget::onVideoSettled() {
+    // Unless the decoder gives out none, see MPV_EVENT_END_FILE: a file with sound goes on without.
+    if(mAlpha != VideoAlpha::None)
+        mpv_get_property_async(mpv, kPictureReply + uint64_t(mEntryId), "video-dec-params/w", MPV_FORMAT_INT64);
     // Every file announces its size here, once, even when it matches the last one: the app forgets
     // the size on a new file so that nothing can be zoomed against the previous file's while this one
     // loads. Sent before the render below, which is the first one anyone sees.

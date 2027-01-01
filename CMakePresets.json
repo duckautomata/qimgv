@@ -170,6 +170,21 @@
       }
     },
     {
+      "name": "asan",
+      "description": "Stops at the first undefined behaviour, and does not look for leaks.",
+      "configurePreset": "asan",
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=0",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
       "name": "macos",
       "configurePreset": "macos",
       "output": {

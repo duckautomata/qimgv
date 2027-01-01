@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include "gui/viewers/videoalpha.h"
 
 class QIODevice;
 
@@ -20,6 +21,7 @@ struct Result {
     // "webm", "mp4", "mov", "asf", "wav", "aiff", "flac", "mp3", "aac", "ape", "wavpack", "musepack",
     // "tta", "dsf", "dff", "amr", "au", "caf", ...
     QByteArray container;
+    VideoAlpha alpha = VideoAlpha::None;
 };
 
 // Classifies by content alone. Kind::Unknown when the content does not settle it; the caller then

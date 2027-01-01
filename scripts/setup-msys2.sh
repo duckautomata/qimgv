@@ -45,7 +45,7 @@ printf '    %-10s %s\n' gcc    "$(gcc -dumpversion)"
 printf '    %-10s %s\n' qt6    "$(qmake6 -query QT_VERSION 2>/dev/null || echo '?')"
 printf '    %-10s %s\n' mpv    "$(pkg-config --modversion mpv 2>/dev/null || echo '?')"
 printf '    %-10s %s\n' exiv2  "$(pkg-config --modversion exiv2 2>/dev/null || echo '?')"
-printf '    %-10s %s\n' opencv "$(pkg-config --modversion opencv4 2>/dev/null || echo '?')"
+printf '    %-10s %s\n' opencv "$(pkg-config --modversion opencv5 2>/dev/null || pkg-config --modversion opencv4 2>/dev/null || echo '?')"
 
 echo
 echo "==> Note: after building, check the codecs actually loaded with"

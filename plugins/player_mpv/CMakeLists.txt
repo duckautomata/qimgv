@@ -22,6 +22,23 @@ if(NOT Mpv_FOUND)
     if(NOT QIMGV_MPV_DIR AND DEFINED MPV_DIR)
         set(QIMGV_MPV_DIR "${MPV_DIR}")  # legacy name
     endif()
+    # pkg-config also refuses mpv if the version of something it was built with does
+    # not suit, although linking to it takes nothing of that. MSYS2 has had such a
+    # case since December 2026: mpv asks for Lua 5.1, and LuaJIT, which took its
+    # place there, calls itself 2.1. So look for libmpv itself, with a client API of
+    # 2.0 or newer.
+    if(NOT QIMGV_MPV_DIR)
+        find_path(QIMGV_MPV_INCLUDE_DIR mpv/client.h)
+        find_library(QIMGV_MPV_LIBRARY mpv)
+        mark_as_advanced(QIMGV_MPV_INCLUDE_DIR QIMGV_MPV_LIBRARY)
+        if(QIMGV_MPV_INCLUDE_DIR AND QIMGV_MPV_LIBRARY)
+            file(STRINGS "${QIMGV_MPV_INCLUDE_DIR}/mpv/client.h" _mpv_api
+                REGEX "define MPV_CLIENT_API_VERSION MPV_MAKE_VERSION\\([2-9],")
+            if(_mpv_api)
+                cmake_path(GET QIMGV_MPV_INCLUDE_DIR PARENT_PATH QIMGV_MPV_DIR)
+            endif()
+        endif()
+    endif()
     if(NOT QIMGV_MPV_DIR)
         message(FATAL_ERROR
             "libmpv not found.\n"
@@ -31,7 +48,7 @@ if(NOT Mpv_FOUND)
             "Or point -DQIMGV_MPV_DIR=<path> at a libmpv SDK, "
             "or disable video with -DQIMGV_VIDEO_SUPPORT=OFF.")
     endif()
-    message(STATUS "Using libmpv SDK from ${QIMGV_MPV_DIR}")
+    message(STATUS "Using libmpv from ${QIMGV_MPV_DIR}")
 endif()
 
 # --- Target -----------------------------------------------------------------

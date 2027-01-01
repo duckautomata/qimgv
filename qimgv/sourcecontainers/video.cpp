@@ -79,3 +79,7 @@ int Video::width() {
 QSize Video::size() {
     return QSize(srcWidth, srcHeight);
 }
+
+VideoAlpha Video::alpha() const {
+    return mDocInfo->videoAlpha();
+}

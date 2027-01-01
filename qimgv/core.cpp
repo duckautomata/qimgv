@@ -1983,7 +1983,7 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
         if(!mw->isVisible())
             showGui();
         if(!closing) {
-            mw->showVideo(video->filePath());
+            mw->showVideo(video->filePath(), video->alpha());
             playbackClock.start(); // not before, as the first one has to wait for the player to load
         }
     } else if(type == AUDIO) {

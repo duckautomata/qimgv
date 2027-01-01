@@ -290,11 +290,11 @@ void MW::showAnimation(std::shared_ptr<QMovie> movie) {
     updateCropPanelData();
 }
 
-void MW::showVideo(QString file) {
+void MW::showVideo(QString file, VideoAlpha alpha) {
     // tmp. find a way to get the size though mpv BEFORE playback
     if(settings->autoResizeWindow() && !preShowResize(QSize()))
         return;
-    viewerWidget->showVideo(file);
+    viewerWidget->showVideo(file, alpha);
     // Under the folder view it would play unseen, for example when another program has given it another name. It starts
     // as soon as it can be seen, see CentralWidget::showDocumentView().
     if(currentViewMode() == MODE_FOLDERVIEW)

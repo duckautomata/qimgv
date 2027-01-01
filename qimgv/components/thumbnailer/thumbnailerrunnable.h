@@ -26,7 +26,7 @@ public:
 private:
     static QString generateIdString(QString path, int size, bool crop);
     static std::pair<QImage *, QSize> createThumbnail(QString path, const char *format, int size, bool crop);
-    static std::pair<QImage *, QSize> createVideoThumbnail(QString path, int size, bool crop);
+    static std::pair<QImage *, QSize> createVideoThumbnail(QString path, int size, bool crop, VideoAlpha alpha);
     static std::pair<QImage *, QSize> createAudioThumbnail(QString path, int size, bool crop, AudioCoverSource *source);
     QString path;
     int size;

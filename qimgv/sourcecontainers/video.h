@@ -16,6 +16,7 @@ public:
     int height();
     int width();
     QSize size();
+    VideoAlpha alpha() const;
 
 public slots:
     bool save();

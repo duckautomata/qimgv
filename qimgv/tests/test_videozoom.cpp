@@ -149,7 +149,7 @@ public:
     int mousePresses = 0;
     int mouseReleases = 0;
 
-    bool showVideo(QString) override { return true; }
+    bool showVideo(QString, VideoAlpha) override { return true; }
     void seek(int) override {}
     void seekRelative(int) override {}
     void pauseResume() override { ++pauses; }

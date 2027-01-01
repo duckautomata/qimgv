@@ -121,7 +121,7 @@ public slots:
     void toggleLockZoom();
     void toggleLockView();
 
-    bool showVideo(QString file);
+    bool showVideo(QString file, VideoAlpha alpha);
     bool showAudio(QString file);
     // Plays the current audio file again from the start.
     void restartAudio();

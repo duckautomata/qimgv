@@ -48,6 +48,7 @@ private slots:
     void showsASlideshow();
     void goesOnAfterADeletion();
     void showsACompletedVideo();
+    void tellsThePlayerAboutAlpha();
     void goesOnAfterAnUnreadableFile();
     void keepsNothingOutdated();
     void ignoresWhatItCannotOpen_data();
@@ -952,6 +953,27 @@ void Test_Startup::showsACompletedVideo() {
             duration = timer.elapsed();
     });
     QVERIFY2(duration >= 2000, qPrintable(QString::number(duration)));
+#endif
+}
+
+// The player cannot tell a transparent video from another one. It has to hear about it, and that the next one is not.
+void Test_Startup::tellsThePlayerAboutAlpha() {
+#ifndef USE_MPV
+    QSKIP("videos cannot be shown in this build");
+#else
+    QVERIFY(QDir(folder->path()).mkdir("plugins"));
+    QVERIFY(QFile::copy(QIMGV_TEST_PLAYER, folder->filePath("plugins/player_mpv.dll")));
+    QVERIFY(QFile::copy(QIMGV_TEST_DATA_DIR "/alpha/vp9-alpha.webm", folder->filePath("pictures/d.webm")));
+    QVERIFY(replaceSecond("e.mp4"));
+    QFile shown(folder->filePath("shown.txt"));
+    run({folder->filePath("pictures/d.webm")}, [&](HWND window) {
+        waitForTitle(window, "[ 3/4 ]  d.webm");
+        press(window, VK_RIGHT);
+        waitForTitle(window, "[ 4/4 ]  e.mp4");
+        waitFor([&] { return shown.size() > 10; }, 5000);
+    });
+    QVERIFY(shown.open(QIODevice::ReadOnly));
+    QCOMPARE(shown.readAll(), QByteArray("d.webm 2\ne.mp4 0\n"));
 #endif
 }
 

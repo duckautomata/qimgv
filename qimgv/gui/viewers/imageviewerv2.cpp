@@ -783,7 +783,7 @@ void ImageViewerV2::updateMinScale() {
         else
             minScale = fitWindowScale;
     }
-    if(mViewLock != LOCK_NONE && lockedScale < minScale)
+    if(mViewLock != LOCK_NONE && lockedScaleValid && lockedScale < minScale)
         minScale = lockedScale;
 }
 

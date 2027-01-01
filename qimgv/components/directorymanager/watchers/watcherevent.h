@@ -24,7 +24,7 @@ public:
 
 private:
     QString mName;
-    uint mCookie;
+    uint mCookie = 0;
     int mTimerId;
     Type mType;
 };

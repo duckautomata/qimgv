@@ -75,6 +75,10 @@ int DocumentInfo::exifOrientation() const {
     return mOrientation;
 }
 
+VideoAlpha DocumentInfo::videoAlpha() const {
+    return mVideoAlpha;
+}
+
 // ##############################################################
 // ####################### PRIVATE METHODS ######################
 // ##############################################################
@@ -228,6 +232,7 @@ void DocumentInfo::detectMedia(const QByteArray &mimeName, const QByteArray &suf
     MediaProbe::Result probe;
     if((audioPlayback || videoPlayback) && !image)
         probe = MediaProbe::probe(fileInfo.filePath());
+    mVideoAlpha = probe.alpha;
     const bool probedVideo = probe.kind == MediaProbe::Kind::Video;
 
     if(audioPlayback && !image && !probedVideo) {

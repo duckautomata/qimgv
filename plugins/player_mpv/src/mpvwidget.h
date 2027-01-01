@@ -18,6 +18,7 @@
 #include <QTimer>
 #include "mpvplacement.h"
 #include "staleframecover.h"
+#include "videoalpha.h"
 
 class MpvWidget Q_DECL_FINAL : public QOpenGLWidget {
     Q_OBJECT
@@ -28,8 +29,10 @@ public:
     void command(const QVariant &params);
     // "loadfile" / "stop", plus hiding the previous file's last frame until there is a frame of the
     // new one to show. See paintGL().
-    void loadFile(const QString &file);
+    void loadFile(const QString &file, VideoAlpha alpha);
     void stop();
+    void seekRelative(int seconds);
+    void frameStepBack();
     void setProperty(const QString &name, const QVariant &value);
     QVariant getProperty(const QString &name) const;
     // Related to this:
@@ -46,8 +49,7 @@ public:
 
     // Returns the QSurfaceFormat qimgv must install before the first
     // QOpenGLWidget is created, so that video with an alpha channel
-    // (ProRes 4444, VP9/AV1 with alpha, transparent WebM) composites
-    // against the app background instead of rendering on black.
+    // composites against the app background instead of rendering on black.
     static QSurfaceFormat surfaceFormat();
     bool muted();
     int volume();
@@ -77,8 +79,18 @@ private:
     void onVideoSettled();
 
     StaleFrameCover mCover;
+    // The file that plays, for another try without its alpha channel.
+    QString mFile;
+    VideoAlpha mAlpha = VideoAlpha::None;
+    int64_t mEntryId = StaleFrameCover::kNoEntry;
+    // In seconds, 0 until known. -1 if the file does not say it: then mpv gives what it has read so far, which grows.
+    double mLength = 0;
+    // Whether mpv gets the alpha channel of HEVC at all.
+    bool mHevcAlpha = true;
     // Last size emitted; empty means there is no picture.
     QSize mVideoSize;
+    // Whether mpv has shown any picture yet, of whatever file. See frameStepBack().
+    bool mHadPicture = false;
     MpvPlacementOptions mPlacement;
     // True once all four sets for mPlacement are queued; a failed enqueue or an error reply clears it,
     // so the next setVideoPlacement() sends them again. Lets a drag skip repeats of one placement.

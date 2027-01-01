@@ -12,6 +12,7 @@
 #include <QDateTime>
 #include <cmath>
 #include <cstring>
+#include "gui/viewers/videoalpha.h"
 #include "utils/stuff.h"
 #include "settings.h"
 
@@ -45,6 +46,7 @@ public:
     // theirs (an .mp4 holding only sound is still "mp4"); audio without one is named by its container
     QString format() const;
     int exifOrientation() const;
+    VideoAlpha videoAlpha() const;
 
     QDateTime lastModified() const;
     void refresh();
@@ -55,6 +57,7 @@ private:
     QFileInfo fileInfo;
     DocumentType mDocumentType;
     int mOrientation;
+    VideoAlpha mVideoAlpha = VideoAlpha::None;
     QString mFormat;
     bool exifLoaded;
 

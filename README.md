@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Fast, configurable image viewer with optional video and audio playback.</b><br>
-  <sub>Qt 6 · Windows · builds on Linux and macOS</sub>
+  <sub>Qt 6 · Windows · builds on Linux</sub>
 </p>
 
 <p align="center">
@@ -60,8 +60,10 @@ Run `qimgv --build-options` to see exactly which formats your install can read.
 ProRes (incl. 4444 with alpha) · MPEG-2/4 · Theora · WMV, in `mp4` `mkv` `webm` `mov` `avi` `ts`
 `m2ts` `mxf` `ogv` `3gp` `wmv` `flv` and more.
 
-Video with an alpha channel (ProRes 4444, VP9/AV1 alpha, transparent WebM) is composited against the
-application background rather than rendered over black.
+Video with an alpha channel is shown on the application background, or on the transparency grid, rather
+than on black. That covers transparent WebM (VP8 and VP9), HEVC with alpha as Apple encodes it, ProRes 4444
+and the other codecs whose alpha channel ffmpeg decodes, such as QuickTime Animation, FFV1, CineForm and HAP.
+HEVC takes FFmpeg 9 or newer, which the Windows packages include.
 
 **Audio (via libmpv — anything ffmpeg can decode):** MP3 · AAC · ALAC · FLAC · Vorbis · Opus · WAV ·
 AIFF · WMA · Monkey's Audio · WavPack · Musepack · TTA · DSD · AC-3 · DTS · tracker modules, in `mp3`
@@ -97,8 +99,8 @@ Note that `qimgv` in your distro's repos is the **upstream** package, not this f
 
 Build from source. See [docs/BUILDING.md](docs/BUILDING.md).
 
-It compiles and its tests pass in CI, but no one has run the application on macOS
-yet — treat it as unverified rather than supported.
+CI does not build the macOS version, and no one has run it yet — treat it as
+unverified rather than supported.
 
 ## Building
 

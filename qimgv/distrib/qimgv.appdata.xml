@@ -68,6 +68,13 @@
   <url type="vcs-browser">https://github.com/duckautomata/qimgv</url>
 
   <releases>
+    <release version="2.1.3" date="2026-12-31">
+      <description>
+        <p>Transparent WebM videos (VP8 and VP9) and HEVC videos with an alpha
+           channel now let the background or the transparency grid through
+           instead of being shown on black, and so do their thumbnails.</p>
+      </description>
+    </release>
     <release version="2.1.2" date="2026-12-14">
       <description>
         <p>The first start after a reboot is much faster on Windows. Files that

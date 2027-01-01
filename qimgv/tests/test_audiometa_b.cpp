@@ -11,6 +11,7 @@
 #include <QtEndian>
 
 #include <array>
+#include <limits>
 
 #include "audiometa_p.h"
 
@@ -1222,17 +1223,30 @@ void Test_Audiometa_B::asfAttributesComeOutOfTheBudget() {
     }
 }
 
-// 4000 authors of 8 KB that differ only at the end, through a set as in Vorbis comments.
+// 4000 authors of 8 KB, through a set as in Vorbis comments. Checking each against all before it would take longer than
+// the limit, and many times as long if they differ only at the end instead of at the beginning. Only both together mean
+// a fault, as a slow or busy machine misses the limit as well.
 void Test_Audiometa_B::asfManyValuesOfOneName() {
-    QList<Attribute> attributes;
-    for(int i = 0; i < 4000; i++)
-        attributes.append({QStringLiteral("Author"), 0, asfString(QString(4000, u'a') + QString::number(i))});
-    const QByteArray file = asfFile({asfExtended(attributes)});
-    QElapsedTimer timer;
-    timer.start();
-    const AudioMetadata meta = parse(Parser::Asf, file, kTags);
-    QVERIFY2(timer.elapsed() < 500, qPrintable(QString::number(timer.elapsed())));
-    QCOMPARE(meta.artist.count(QStringLiteral("; ")), qsizetype(3999));
+    const QByteArray same = utf16le(QString(4000, u'a'), false);
+    QByteArray files[2];
+    for(int atTheEnd : {0, 1}) {
+        QList<Attribute> attributes;
+        for(int i = 1000; i < 5000; i++) {
+            const QByteArray number = utf16le(QString::number(i), false);
+            attributes.append({QStringLiteral("Author"), 0, atTheEnd ? same + number : number + same});
+        }
+        files[atTheEnd] = asfFile({asfExtended(attributes)});
+    }
+    qint64 fastest[2] = {std::numeric_limits<qint64>::max(), std::numeric_limits<qint64>::max()};
+    for(int i = 0; i < 6; i++) {
+        QElapsedTimer timer;
+        timer.start();
+        const AudioMetadata meta = parse(Parser::Asf, files[i % 2], kTags);
+        fastest[i % 2] = qMin(fastest[i % 2], timer.nsecsElapsed());
+        QCOMPARE(meta.artist.count(QStringLiteral("; ")), qsizetype(3999));
+    }
+    QVERIFY2(fastest[1] < 500'000'000 || fastest[1] < 4 * fastest[0],
+             qPrintable(QStringLiteral("%1 and %2 ns").arg(fastest[0]).arg(fastest[1])));
 }
 
 // ---------------------------------------------------------------------------------------------------------

@@ -6,6 +6,26 @@ The heading for each version is what qimgv shows in its "what's new" window
 after an update, so keep them as `## <version>` and keep the prose readable by
 someone who is not following the commit log.
 
+## 2.1.3
+
+- Transparent videos in the formats made for the web are now shown as such:
+  WebM (VP8 and VP9), and HEVC with an alpha channel, which Apple uses in `.mov`
+  and `.mp4`. Up to now they were on black, and only ProRes 4444 and similar
+  formats let the background or the transparency grid through.
+- Thumbnails of these videos are transparent as well. Those that qimgv has on
+  black already are made again when it needs them.
+- Copying a transparent HEVC video with ffmpeg or MKVToolNix usually damages its
+  alpha channel. Such a video plays without transparency. Up to now its thumbnail
+  could be empty, and on PCs that cannot decode HEVC on the graphics card, so
+  could the video.
+- For HEVC, qimgv needs FFmpeg 9 or newer. The Windows packages contain it; on
+  Linux it depends on the distribution.
+- Pressing `,` (one frame back) before the first video since the start of qimgv
+  had shown its first picture could crash the program.
+- A folder dropped on the folder view while no folder was open there seemed to
+  vanish: qimgv usually moved it to the root of the drive, such as `C:\`. Now
+  nothing happens.
+
 ## 2.1.2
 
 **Faster start on Windows**
